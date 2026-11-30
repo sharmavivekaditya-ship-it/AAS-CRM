@@ -420,7 +420,7 @@ function updateCounts() {
   const n = [...S.acts.values()].filter(a => a.call_date === t).length;
   $$('[data-count="calls"]').forEach(el => { el.hidden = !n; el.textContent = n; });
   const idx = coByNorm(); let fresh = 0;
-  for (const l of S.leads.values()) if (leadState(l, idx).k === 'new') fresh++;
+  for (const l of S.leads.values()) if (!leadIsNet(l, idx) && leadState(l, idx).k === 'new') fresh++;
   $$('[data-count="leads"]').forEach(el => { el.hidden = !fresh; el.textContent = fresh; });
   const kept = keptClient(); const toSort = [...S.companies.values()].filter(c => !isNet(c) && !kept.has(c.id) && guessCat(c.name)).length;
   $$('[data-count="network"]').forEach(el => { el.hidden = !toSort; el.textContent = toSort; el.classList.toggle('alert', toSort > 0); el.title = 'Names in Companies that look like banks, CAs or consultants'; });
@@ -672,13 +672,15 @@ VIEWS.network = {
     return `<p class="muted" style="margin:0">Banks, NBFCs, consultants, CA firms and DSAs you speak to. Calls here count in your daily calls and reports, but these names stay out of Companies and Pipeline.</p>
       <div class="filters">
         <div class="seg" role="group" aria-label="Type">${[['', 'All'], ...CATS.filter(x => x.k !== 'client').map(x => [x.k, x.label])].map(([k, l]) => `<button data-act="netcat" data-k="${k}" class="${u.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <select id="nw-st" aria-label="Called or not" style="width:auto"><option value="">All</option><option value="new">Not called yet</option><option value="called">Called</option></select>
         <input type="search" id="nw-q" placeholder="Filter by name, person, city" value="${esc(u.q)}" style="width:min(240px,100%)">
         <span style="flex:1"></span>
         <button class="btn" data-act="newco" data-cat="bank">${ICON.plus}Add bank / consultant</button>
         <button class="btn primary" data-act="netlog">${ICON.plus}Log a call</button>
       </div><div id="vb"></div>`;
   },
-  wire() { $('#nw-q').addEventListener('input', debounce(e => { UI.network.q = e.target.value; this.body(); }, 150)); },
+  wire() { $('#nw-q').addEventListener('input', debounce(e => { UI.network.q = e.target.value; this.body(); }, 150));
+    $('#nw-st').value = UI.network.st || ''; $('#nw-st').addEventListener('change', e => { UI.network.st = e.target.value; this.body(); }); },
   body() {
     const u = UI.network; const q = u.q.trim().toLowerCase(); const la = lastActsMap(); const cc = callCount();
     const kept = keptClient();
@@ -692,7 +694,7 @@ VIEWS.network = {
         return `<tr><td class="co">${esc(c.name)}<div class="small muted">${l ? 'Last call ' + esc(fShort(l.call_date)) : 'No calls yet'} · ${plural(cc.get(c.id) || 0, 'call')}</div></td>
           <td style="width:200px"><select id="nm-${c.id}" style="width:auto">${CATS.filter(x => x.k !== 'client').map(x => `<option value="${x.k}" ${g === x.k ? 'selected' : ''}>${x.label}</option>`).join('')}</select></td>
           <td class="n" style="white-space:nowrap"><button class="btn sm" data-act="netmove" data-id="${c.id}">Move</button> <button class="btn sm ghost" data-act="netkeep" data-id="${c.id}">Keep in Companies</button></td></tr>`; }).join('')}</tbody></table></div></section>` : '';
-    const rows = [...S.companies.values()].filter(c => isNet(c) && (!u.cat || catOf(c) === u.cat)
+    const rows = [...S.companies.values()].filter(c => isNet(c) && (!u.cat || catOf(c) === u.cat) && (!u.st || (u.st === 'new') === !la.get(c.id))
       && (!q || [c.name, c.city, ...(c.contacts || []).map(p => p.name + ' ' + p.phone)].some(x => String(x || '').toLowerCase().includes(q))))
       .sort((a, b) => String(la.get(b.id)?.call_date || b.created_at).localeCompare(String(la.get(a.id)?.call_date || a.created_at)));
     $('#vb').innerHTML = warn + suggHTML + `<section class="panel"><div class="ph"><span class="small"><strong>${plural(rows.length, 'contact')}</strong></span></div><div class="pb flush tablewrap">${rows.length ? `<table class="t">
@@ -905,9 +907,12 @@ function leadState(l, idx) {
   const last = acts[0], first = acts[acts.length - 1];
   return { k: LEAD_POSITIVE.has(last.outcome) ? 'positive' : 'called', c, acts, last, first };
 }
+// leads from a list that went to Banks & network are kept as records but not shown or counted in Leads
+const leadIsNet = (l, idx) => isNet(leadCompany(l, idx));
 function batchStats(bid, idx) {
-  const ls = [...S.leads.values()].filter(l => l.batch_id === bid);
-  const st = { total: ls.length, new: 0, called: 0, positive: 0, dropped: 0 };
+  const all = [...S.leads.values()].filter(l => l.batch_id === bid);
+  const ls = all.filter(l => !leadIsNet(l, idx));
+  const st = { total: ls.length, new: 0, called: 0, positive: 0, dropped: 0, net: all.length - ls.length };
   ls.forEach(l => { const k = leadState(l, idx).k; st[k]++; });
   st.reached = st.called + st.positive;
   st.open = st.total - st.dropped;
@@ -941,8 +946,8 @@ async function ensureLeadCompany(l) {
   return c;
 }
 function leadsTodayPanel() {
-  const b = sortedBatches()[0]; if (!b) return '';
-  const st = batchStats(b.id);
+  const bs = sortedBatches(); const idx = coByNorm(); const b = bs.find(x => batchStats(x.id, idx).open) || bs[0]; if (!b) return '';
+  const st = batchStats(b.id, idx);
   const pct = st.open ? Math.round(st.reached / st.open * 100) : 0;
   return `<section class="panel"><div class="ph"><h2>Leads</h2><a class="btn sm" href="#leads">Open leads</a></div>
     <div class="pb stack" style="gap:6px"><div><strong>${esc(b.name)}</strong> <span class="small muted">· given ${esc(fShort(b.provided_on))}, ${ago(b.provided_on)}</span></div>
@@ -982,10 +987,11 @@ VIEWS.leads = {
       return `<button class="batch ${b.id === u.batch ? 'on' : ''}" data-act="batch" data-id="${b.id}">
         <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}</span>
         <strong>${esc(b.name)}</strong>
-        <span class="small">${st.reached} of ${st.open} called · ${st.new} not called${st.positive ? ` · ${st.positive} positive` : ''}${st.dropped ? ` · ${st.dropped} not relevant` : ''}</span>
+        <span class="small">${st.open || !st.net ? `${st.reached} of ${st.open} called · ${st.new} not called${st.positive ? ` · ${st.positive} positive` : ''}${st.dropped ? ` · ${st.dropped} not relevant` : ''}` : ''}${st.net ? `${st.open ? ' · ' : ''}${st.net} in Banks &amp; network` : ''}</span>
         <span class="meter"><i style="width:${pct}%"></i></span></button>`; }).join('')}</div>`;
     const b = S.batches.get(u.batch); const q = u.q.trim().toLowerCase();
-    let rows = [...S.leads.values()].filter(l => l.batch_id === b.id).map(l => ({ l, st: leadState(l, idx) }));
+    const bst = batchStats(b.id, idx);
+    let rows = [...S.leads.values()].filter(l => l.batch_id === b.id && !leadIsNet(l, idx)).map(l => ({ l, st: leadState(l, idx) }));
     rows = rows.filter(({ l, st }) => (!u.pri || String(l.priority || '').toUpperCase() === u.pri)
       && (u.status ? (st.k === u.status || (u.status === 'called' && st.k === 'positive')) : st.k !== 'dropped')
       && (!q || [l.name, l.location, l.industry, l.project, ...(l.contacts || []).map(p => p.name + ' ' + p.phone)].some(x => String(x || '').toLowerCase().includes(q))));
@@ -993,6 +999,7 @@ VIEWS.leads = {
     const by = b.created_by ? personName(b.created_by) : '';
     $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div></div>
       <span class="row small"><strong>${plural(rows.length, 'lead')}</strong>${u.status !== 'dropped' && batchStats(b.id, idx).dropped ? `<button class="btn sm ghost" data-act="showdropped">Show ${batchStats(b.id, idx).dropped} not relevant</button>` : ''}${isAdmin() ? `<span><button class="btn sm ghost danger" data-act="delbatch-ask" data-id="${b.id}">Delete batch</button></span>` : ''}</span></div>
+      ${bst.net && bst.total ? `<div class="note" style="margin:12px 16px 0">${plural(bst.net, 'name')} from this list ${bst.net === 1 ? 'is a bank, consultant or CA firm and is' : 'are banks, consultants or CA firms and are'} in <a href="#network">Banks &amp; network</a>.</div>` : ''}
       ${batchDupes(b.id).length ? `<div class="note warn row" style="margin:12px 16px 0;justify-content:space-between"><span>${plural(batchDupes(b.id).length, 'company is', 'companies are')} listed more than once in this batch.</span><button class="btn sm primary" data-act="mergedupes" data-id="${b.id}">Merge into one lead per company</button></div>` : ''}
       ${u.status === 'new' && batchStats(b.id, idx).reached ? `<div class="note" style="margin:12px 16px 0">${plural(batchStats(b.id, idx).reached, 'lead')} already called ${batchStats(b.id, idx).reached === 1 ? 'has' : 'have'} moved to Companies. <button class="btn sm" data-act="showcalled">See called leads</button></div>` : ''}
       <div class="pb flush tablewrap">${rows.length ? `<table class="t"><thead><tr><th class="n">#</th><th>Pri.</th><th>Company</th><th>Project</th><th>Contact</th><th>Status</th><th></th></tr></thead><tbody>
@@ -1003,7 +1010,7 @@ VIEWS.leads = {
           <td>${p ? `${esc(p.name || '')}${p.designation ? `<div class="small muted">${esc(p.designation)}</div>` : ''}${p.phone ? `<div class="small">${phoneHTML(p.phone)}</div>` : '<div class="small muted">No number</div>'}${(l.contacts || []).length > 1 ? `<div class="small muted">+${(l.contacts || []).length - 1} more ${(l.contacts || []).length - 1 === 1 ? 'person' : 'persons'}</div>` : ''}` : '<span class="small muted">No contact</span>'}</td>
           <td>${leadStatusHTML(st)}</td>
           <td class="n">${st.k === 'dropped' ? '' : `<button class="btn sm" data-act="leadlog" data-id="${l.id}">Log call</button>`}</td></tr>`; }).join('')}
-      </tbody></table>` : (u.status === 'new' && !q && !u.pri ? '<div class="empty"><strong>All leads in this batch are called</strong><span>Well done. Called leads are in Companies, Pipeline and Follow-ups.</span></div>' : '<div class="empty"><strong>No leads match</strong><span>Change the filters above.</span></div>')}</div></section>`;
+      </tbody></table>` : (!bst.total && bst.net ? `<div class="empty"><strong>This list had only banks, consultants and CA firms</strong><span>All ${bst.net} are in Banks &amp; network, where you can call them.</span><a class="btn primary" href="#network">Open Banks &amp; network</a></div>` : u.status === 'new' && !q && !u.pri ? '<div class="empty"><strong>All leads in this batch are called</strong><span>Well done. Called leads are in Companies, Pipeline and Follow-ups.</span></div>' : '<div class="empty"><strong>No leads match</strong><span>Change the filters above.</span></div>')}</div></section>`;
   },
 };
 function openLead(id) { S.drawerId = null; S.leadId = id; renderLeadDrawer(); }
@@ -1053,7 +1060,20 @@ async function loadXLSX() {
 const hk = h => String(h ?? '').toLowerCase().replace(/₹/g, ' ').replace(/[^a-z0-9#]+/g, ' ').trim();
 const cellStr = v => { if (v === null || v === undefined) return null; const t = String(v).trim(); return (!t || t === '-' || t === '—') ? null : t; };
 const cellNum = v => { if (typeof v === 'number') return v; const t = cellStr(v); if (!t) return null; const n = parseFloat(t.replace(/,/g, '')); return isNaN(n) ? null : n; };
-function headerIdx(rows) { return rows.findIndex(r => (r || []).some(c => ['company', 'company name', 'name of company'].includes(hk(c)))); }
+const NAME_HEADS = ['company', 'company name', 'name of company', 'name', 'firm name', 'name of firm', 'bank name', 'organisation', 'organisation name', 'organization', 'organization name'];
+function headerIdx(rows) { return rows.findIndex(r => (r || []).some(c => NAME_HEADS.includes(hk(c)))); }
+// "Type" column in a list -> where the name belongs. Only the Type column decides; names are never guessed here,
+// because rated NBFCs and finance companies in a client list are clients.
+function typeCat(t) {
+  const v = ' ' + String(t || '').toLowerCase().replace(/[^a-z]+/g, ' ') + ' ';
+  if (!v.trim()) return null;
+  if (/ ca | ca firm|chartered|accountant/.test(v)) return 'ca';
+  if (/ dsa |connector/.test(v)) return 'dsa';
+  if (/bank| nbfc |lender| hfc |housing finance/.test(v)) return 'bank';
+  if (/consult|advis|wealth|funding|syndicat|merchant bank/.test(v)) return 'consultant';
+  if (/client|prospect|borrower|company|corporate client/.test(v)) return 'client';
+  return 'other';
+}
 function colFinder(head) {
   const H = head.map(hk);
   // exact heading first, then "starts with", then the words anywhere in the heading
@@ -1107,9 +1127,9 @@ function parseLeadsWorkbook(wb) {
   };
   mains.forEach((sh, si) => {
     const c = colFinder(sh.head); const H = sh.head.map(hk);
-    const C = { rank: c('#', 's no', 'sr no', 'sl no'), pri: c('priority'), name: c('company', 'company name', 'name of company'), web: c('website'),
+    const C = { rank: c('#', 's no', 'sr no', 'sl no'), pri: c('priority'), name: c(...NAME_HEADS), web: c('website'), type: H.findIndex(h => ['type', 'firm type', 'type of firm', 'category'].includes(h)), addr: H.includes('din') ? -1 : c('address'),
       own: c('ownership'), ind: c('industry', 'sector', 'nature of business'), loc: c('location', 'city'), proj: c('project', 'project name'), pcr: c('project cr', 'project size', 'project amount', 'project cost'),
-      stage: c('stage', 'project stage', 'furthest stage', 'current stage'), upd: c('latest update', 'site update'), rating: c('rating', 'current rating'), agency: c('agency name', 'rating agency'), lim: c('bank limits cr', 'bank limits', 'loan size'), untied: c('untied cr', 'untied'), turn: c('turnover cr', 'turnover'),
+      stage: c('stage', 'project stage', 'furthest stage', 'current stage'), upd: c('latest update', 'site update'), rating: c('rating', 'current rating'), rdate: c('last rating date', 'rating date'), agency: c('agency name', 'rating agency'), lim: c('bank limits cr', 'bank limits', 'loan size', 'rated amount'), untied: c('untied cr', 'untied'), turn: c('turnover cr', 'turnover'),
       md: c('md head', 'md'), cfo: c('cfo'), c1: c('contact 1', 'contact person', 'director name', 'name of person', 'person name', 'key person', 'promoter name', 'senior most contact', 'contact name', 'contact'), d1: c('designation 1', 'designation'),
       p1: c('phone 1', 'phone', 'mobile', 'contact number'), e1: c('email 1', 'email'), c2: c('contact 2'), d2: c('designation 2'), p2: c('phone 2'), e2: c('email 2'),
       trig: c('lead trigger', 'trigger', 'why this priority'), sol: c('aas solution', 'solution', 'products to pitch') };
@@ -1118,7 +1138,7 @@ function parseLeadsWorkbook(wb) {
     if (C.c1 >= 0 && C.c1 === C.p1) C.c1 = H.findIndex((h, i) => i !== C.p1 && /\b(contact|person|director|promoter)\b/.test(h) && !/\b(number|no|mobile|phone|email)$/.test(h));
     // every "Remarks"/"Notes" column, plus unnamed columns at the end that hold text
     const lastNamed = H.reduce((m, h, i) => h ? i : m, -1);
-    const remCols = H.map((h, i) => (/^(remark|notes|comment)/.test(h) || (!h && i > lastNamed)) ? i : -1).filter(i => i >= 0);
+    const remCols = H.map((h, i) => (/(^|\s)(remark|remarks|notes|comment|comments)(\s|$)/.test(h) || (!h && i > lastNamed)) ? i : -1).filter(i => i >= 0);
     sh.rows.forEach(r => {
       const name = cellStr(g(r, C.name)); if (!name) return;
       // skip totals / source notes typed under the list (only the company cell, maybe a count, is filled)
@@ -1129,19 +1149,20 @@ function parseLeadsWorkbook(wb) {
       let L = groups.get(key);
       if (!L) {
         if (si > 0) return; // extra sheets only add to companies already in the main list
-        const rating = [cellTxt(g(r, C.rating)), cellTxt(g(r, C.agency))].filter(Boolean);
+        const rating = [cellTxt(g(r, C.rating)), cellTxt(g(r, C.agency))].filter(Boolean); const rd = cellTxt(g(r, C.rdate)); if (rd && rating.length) rating[0] += ', ' + (/^\d{5}(\.\d+)?$/.test(rd) ? fShort(new Date(Date.UTC(1899, 11, 30) + Math.round(Number(rd)) * 864e5).toISOString().slice(0, 10)) : rd);
         L = { rank: rank != null ? Math.round(rank) : null, priority: cellStr(g(r, C.pri)), name, website: cellStr(g(r, C.web)), ownership: cellStr(g(r, C.own)),
-          industry: cellStr(g(r, C.ind)), location: cellStr(g(r, C.loc)), project: cellStr(g(r, C.proj)), project_cr: cellNum(g(r, C.pcr)) || null, project_stage: cellStr(g(r, C.stage)),
+          industry: cellStr(g(r, C.ind)) || cellStr(g(r, C.type)), location: cellStr(g(r, C.loc)), project: cellStr(g(r, C.proj)), project_cr: cellNum(g(r, C.pcr)) || null, project_stage: cellStr(g(r, C.stage)),
           rating: rating.length === 2 ? `${rating[0]} (${rating[1]})` : (rating[0] || null), bank_limits_cr: cellNum(g(r, C.lim)) || null, untied_cr: cellNum(g(r, C.untied)) || null, turnover_cr: cellNum(g(r, C.turn)) || null,
-          md: cellStr(g(r, C.md)), cfo: cellStr(g(r, C.cfo)), contacts: [], _notes: [],
+          md: cellStr(g(r, C.md)), cfo: cellStr(g(r, C.cfo)), contacts: [], _notes: [], _type: cellStr(g(r, C.type)),
           trigger_note: cellStr(g(r, C.trig)), aas_solution: cellStr(g(r, C.sol)),
           phone_gap: gapMap.get(keyOf(rank, name)) || gapMap.get(key) || null, facilities: facMap.get(keyOf(rank, name)) || facMap.get(key) || [] };
         groups.set(key, L);
       }
       [[C.c1, C.d1, C.p1, C.e1], [C.c2, C.d2, C.p2, C.e2]].forEach(([a, d, p, e]) => {
-        const nm = cellStr(g(r, a)); addContact(L, { name: nm ? titleName(nm) : '', designation: cellStr(g(r, d)) || '', phone: fmtPhone(g(r, p)), email: cellStr(g(r, e)) || '' });
+        const nm = cellStr(g(r, a)); addContact(L, { name: nm ? titleName(nm) : '', designation: cellStr(g(r, d)) || '', phone: fmtPhone(g(r, p)), email: (cellStr(g(r, e)) || '').replace(/^[-\s]+/, '') });
       });
       const who = cellStr(g(r, C.c1));
+      const adr = cellTxt(g(r, C.addr)); if (adr && !L._notes.includes('Address: ' + adr)) L._notes.push('Address: ' + adr);
       const upd = cellTxt(g(r, C.upd)); if (upd && !L._notes.includes('Site update: ' + upd)) L._notes.push('Site update: ' + upd);
       remCols.forEach(i => { const t = cellTxt(g(r, i)); if (!t) return; const line = who ? `${titleName(who)}: ${t}` : t; if (!L._notes.includes(line)) L._notes.push(line); });
     });
@@ -1186,16 +1207,32 @@ async function mergeBatchDupes(bid) {
 
 function openLeadUpload() {
   let parsed = null, fileName = '';
+  // where each row goes: the dropdown, or the row's Type column
+  const catFor = (l, kind) => kind === 'auto' ? (typeCat(l._type) || 'client') : kind;
+  const split = kind => { const out = { client: [], net: [] }; (parsed?.leads || []).forEach(l => (catFor(l, kind) === 'client' ? out.client : out.net).push(l)); return out; };
+  let showSplit = () => {};
   openModal(`<div class="mh"><h2>Upload leads Excel</h2><button class="iconbtn" data-act="closemodal">${ICON.close}</button></div>
     <form class="mb" id="up-form" autocomplete="off">
       <label class="f">Excel file<input type="file" id="up-file" accept=".xlsx,.xls,.csv"></label>
       <div class="grid2"><label class="f">Batch name<input type="text" id="up-name" placeholder="e.g. Maharashtra project leads"></label>
         <label class="f">Given to Shweta on<input type="date" id="up-date" value="${today()}"></label></div>
       <label class="f"><span>Note <span class="hint">(optional)</span></span><input type="text" id="up-notes" placeholder="e.g. Start with priority A"></label>
+      <label class="f"><span>What is in this list?</span><select id="up-kind">
+        <option value="auto">Read the Type column (clients to Leads, others to Banks &amp; network)</option>
+        <option value="client">All clients / prospects (Leads)</option>
+        ${CATS.filter(x => x.k !== 'client').map(x => `<option value="${x.k}">All ${x.label} (Banks &amp; network)</option>`).join('')}</select></label>
       <div id="up-out" class="small muted">Pick the file. BD Desk reads the main sheet, plus a Facilities sheet and a Mobile needed sheet if the file has them.</div>
       <div class="err" id="up-err"></div>
     </form>
     <div class="mf"><button class="btn" data-act="closemodal">Cancel</button><button class="btn primary" id="up-go" disabled>Upload leads</button></div>`, m => {
+    showSplit = () => {
+      const box = $('#up-split', m); if (!box || !parsed) return; const kind = $('#up-kind', m).value; const sp = split(kind);
+      const by = {}; sp.net.forEach(l => { const k = catFor(l, kind); by[k] = (by[k] || 0) + 1; });
+      box.innerHTML = `<div class="note" style="margin-top:8px"><strong>Where they will go</strong><br>
+        Leads section: <strong>${plural(sp.client.length, 'client company', 'client companies')}</strong>${sp.client.length ? ' (to be called, tracked under this batch)' : ''}<br>
+        Banks &amp; network: <strong>${sp.net.length}</strong>${sp.net.length ? ` (${Object.entries(by).map(([k, n]) => `${n} ${esc(CAT[k].label)}`).join(', ')}). They show there straight away as Not called, with their persons, numbers and old remarks.` : ''}</div>`;
+    };
+    $('#up-kind', m).addEventListener('change', showSplit);
     $('#up-file', m).addEventListener('change', async e => {
       const f = e.target.files[0]; if (!f) return; fileName = f.name;
       $('#up-err', m).textContent = ''; $('#up-out', m).textContent = 'Reading the file…'; $('#up-go', m).disabled = true;
@@ -1207,13 +1244,16 @@ function openLeadUpload() {
         const L = parsed.leads; const idx = coByNorm();
         const pc = k => L.filter(l => String(l.priority || '').toUpperCase() === k).length;
         const inCrm = L.filter(l => idx.has(norm(l.name)));
+        if (!L.some(l => l._type)) $('#up-kind', m).value = $('#up-kind', m).value === 'auto' ? 'client' : $('#up-kind', m).value;
+        showSplit();
         $('#up-out', m).innerHTML = `<div class="note"><strong>${plural(L.length, 'company', 'companies')}</strong> found in “${esc(parsed.sheets.main)}”${parsed.rowCount > L.length ? ` (${parsed.rowCount} rows, grouped so each company comes once with all its persons and numbers)` : ''}.
           ${parsed.sheets.extra.length ? ` Remarks also read from “${parsed.sheets.extra.map(esc).join('”, “')}”.` : ''}
           ${pc('A') + pc('B') + pc('C') ? ` Priority A ${pc('A')}, B ${pc('B')}, C ${pc('C')}.` : ''}
           ${L.filter(l => l.contacts.some(p => p.phone)).length} have a phone number.
           ${parsed.sheets.facilities ? ` Bank facilities read from “${esc(parsed.sheets.facilities)}”.` : ''}
           ${parsed.sheets.gaps ? ` Number gaps read from “${esc(parsed.sheets.gaps)}”.` : ''}
-          ${inCrm.length ? `<br>${plural(inCrm.length, 'company is', 'companies are')} already in BD Desk and will be linked: ${inCrm.slice(0, 5).map(l => esc(l.name)).join(', ')}${inCrm.length > 5 ? '…' : ''}` : ''}</div>`;
+          ${inCrm.length ? `<br>${plural(inCrm.length, 'company is', 'companies are')} already in BD Desk and will be linked: ${inCrm.slice(0, 5).map(l => esc(l.name)).join(', ')}${inCrm.length > 5 ? '…' : ''}` : ''}</div><div id="up-split"></div>`;
+        showSplit();
         $('#up-go', m).disabled = !L.length;
       } catch (err) { parsed = null; $('#up-out', m).textContent = ''; $('#up-err', m).textContent = friendlyErr(err); }
     });
@@ -1224,16 +1264,29 @@ function openLeadUpload() {
       const btn = $('#up-go', m); btn.disabled = true; btn.textContent = 'Uploading…';
       try {
         const idx = coByNorm(); const bid = uuid();
+        // banks, CAs, consultants: straight into Banks & network as companies (the lead row still keeps the record)
+        const kind = $('#up-kind', m).value; const made = new Map();
+        const net = parsed.leads.filter(l => catFor(l, kind) !== 'client' && !idx.has(norm(l.name)));
+        const coRows = net.map(l => ({ id: uuid(), name: l.name, category: catFor(l, kind), stage: 'new', source: 'List: ' + name, sector: l._type || l.industry || null,
+          city: l.location || null, notes: l.notes ? 'From the list “' + name + '”:\n' + l.notes : null, contacts: (l.contacts || []).filter(p => p.name || p.phone) }));
+        for (let i = 0; i < coRows.length; i += 100) {
+          const { data, error: e1 } = await sb.from('companies').insert(coRows.slice(i, i + 100)).select();
+          if (e1) { if (/category/.test(e1.message || '')) throw new Error('The database is missing one update, so banks and consultants cannot be saved in their section yet. Run supabase/05_banks_network.sql in Supabase, then upload again.'); throw e1; }
+          data.forEach(c => { S.companies.set(c.id, c); made.set(norm(c.name), c); });
+        }
         const { data: batch, error } = await sb.from('lead_batches').insert({ id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null }).select().single();
         if (error) throw error;
         S.batches.set(batch.id, batch);
-        const rows = parsed.leads.map(l => ({ ...l, id: uuid(), batch_id: bid, company_id: idx.get(norm(l.name))?.id || null }));
+        const rows = parsed.leads.map(({ _type, ...l }) => ({ ...l, id: uuid(), batch_id: bid, company_id: (made.get(norm(l.name)) || idx.get(norm(l.name)))?.id || null }));
         for (let i = 0; i < rows.length; i += 100) {
           const { data, error: e2 } = await sb.from('leads').insert(rows.slice(i, i + 100)).select();
           if (e2) throw e2; data.forEach(r => S.leads.set(r.id, r));
         }
-        UI.leads.batch = bid; closeModal(); toast(`${plural(rows.length, 'lead')} uploaded`);
-        if (S.route !== 'leads') location.hash = 'leads'; else scheduleRender();
+        UI.leads.batch = bid; closeModal();
+        const nClient = rows.length - net.length;
+        toast(net.length ? `${plural(nClient, 'lead')} added to Leads, ${net.length} added to Banks & network` : `${plural(rows.length, 'lead')} uploaded`);
+        const go = nClient ? 'leads' : 'network';
+        if (S.route !== go) location.hash = go; else scheduleRender();
       } catch (err) { $('#up-err', m).textContent = friendlyErr(err); btn.disabled = false; btn.textContent = 'Upload leads'; }
     });
   });
