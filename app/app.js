@@ -143,7 +143,7 @@ const UI = {
   companies: { q: '', stage: '', source: '', sort: 'recent' },
   pipeline: { q: '' },
   reports: { mode: 'week', anchor: today(), by: '' },
-  leads: { batch: '', pri: '', status: 'new', q: '' },
+  leads: { batch: '', pri: '', status: 'new', q: '', who: '' },
   network: { cat: '', q: '' },
 };
 const isAdmin = () => S.me?.role === 'admin';
@@ -419,8 +419,8 @@ function updateCounts() {
   $$('[data-count="followups"]').forEach(el => { el.hidden = !(over + due); el.textContent = over + due; el.classList.toggle('alert', over > 0); });
   const n = [...S.acts.values()].filter(a => a.call_date === t).length;
   $$('[data-count="calls"]').forEach(el => { el.hidden = !n; el.textContent = n; });
-  const idx = coByNorm(); let fresh = 0;
-  for (const l of S.leads.values()) if (!leadIsNet(l, idx) && leadState(l, idx).k === 'new') fresh++;
+  const idx = coByNorm(); let fresh = 0; const seen = new Set(sortedBatches().map(b => b.id));
+  for (const l of S.leads.values()) if (seen.has(l.batch_id) && !leadIsNet(l, idx) && leadState(l, idx).k === 'new') fresh++;
   $$('[data-count="leads"]').forEach(el => { el.hidden = !fresh; el.textContent = fresh; });
   const kept = keptClient(); const toSort = [...S.companies.values()].filter(c => !isNet(c) && !kept.has(c.id) && guessCat(c.name)).length;
   $$('[data-count="network"]').forEach(el => { el.hidden = !toSort; el.textContent = toSort; el.classList.toggle('alert', toSort > 0); el.title = 'Names in Companies that look like banks, CAs or consultants'; });
@@ -918,7 +918,11 @@ function batchStats(bid, idx) {
   st.open = st.total - st.dropped;
   return st;
 }
-const sortedBatches = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
+// each leads list belongs to one person (lead_batches.assigned_to). A list with nobody set is for everyone.
+// Users see only their own lists; the admin sees all, or one person's with the "Lists of" filter.
+const callers = () => [...S.profiles.values()].filter(p => p.active !== false && p.role !== 'admin').sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
+const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !b.assigned_to : b.assigned_to === UI.leads.who)) : (!b.assigned_to || b.assigned_to === meId());
+const sortedBatches = () => [...S.batches.values()].filter(canSeeBatch).sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const ago = d => { const n = diffDays(d, today()); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
 const priChip = p => p ? `<span class="pri pri-${esc(String(p).toUpperCase())}" title="Priority ${esc(p)}">${esc(p)}</span>` : '';
 const crore = v => (v === null || v === undefined || v === '') ? '' : `₹${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Cr`;
@@ -960,6 +964,7 @@ VIEWS.leads = {
     return `<div id="lb"></div>
       <div class="filters">
         <div class="seg" role="group" aria-label="Priority">${[['', 'All'], ['A', 'A'], ['B', 'B'], ['C', 'C']].map(([k, l]) => `<button data-act="lpri" data-k="${k}" class="${u.pri === k ? 'on' : ''}">${k ? 'Priority ' + l : l}</button>`).join('')}</div>
+        ${isAdmin() && callers().length > 1 ? `<select id="ld-who" aria-label="Lists of" style="width:auto"><option value="">Lists of: everyone</option>${callers().map(p => `<option value="${p.id}">Lists of: ${esc(p.full_name || p.email)}</option>`).join('')}<option value="none">Lists for everyone</option></select>` : ''}
         <select id="ld-st" aria-label="Status"><option value="new">To call (not called yet)</option><option value="called">Called (now in Companies)</option><option value="positive">Positive only</option><option value="">All leads</option><option value="dropped">Not relevant</option></select>
         <input type="search" id="ld-q" placeholder="Filter by company, place, person" value="${esc(u.q)}" style="width:min(260px,100%)">
         <span style="flex:1"></span>
@@ -968,6 +973,7 @@ VIEWS.leads = {
   },
   wire() {
     $('#ld-st').value = UI.leads.status;
+    const w = $('#ld-who'); if (w) { w.value = UI.leads.who; w.addEventListener('change', e => { UI.leads.who = e.target.value; UI.leads.batch = ''; this.body(); updateCounts(); }); }
     $('#ld-st').addEventListener('change', e => { UI.leads.status = e.target.value; this.body(); });
     $('#ld-q').addEventListener('input', debounce(e => { UI.leads.q = e.target.value; this.body(); }, 150));
   },
@@ -977,15 +983,17 @@ VIEWS.leads = {
     if (S.leadsMissing) {
       $('#lb').innerHTML = ''; $('#vb').innerHTML = `<div class="banner">The Leads section isn't set up in the database yet. ${isAdmin() ? 'Run <code>supabase/03_leads.sql</code> in the Supabase SQL Editor, then refresh.' : 'Please tell Vivek.'}</div>`; return;
     }
+    const needSql = isAdmin() && S.batches.size && ![...S.batches.values()].some(b => 'assigned_to' in b)
+      ? `<div class="banner" style="margin-bottom:14px">Lists can't be given to one person yet, so everyone sees every list. Run <code>supabase/06_lead_owner.sql</code> in the Supabase SQL Editor, then refresh.</div>` : '';
     if (!bs.length) {
-      $('#lb').innerHTML = '';
-      $('#vb').innerHTML = `<section class="panel"><div class="empty"><strong>No leads yet</strong><span>${isAdmin() ? 'Upload a leads Excel and it will show here as a batch, with the date it was given.' : 'When Vivek uploads a leads list, it will show here.'}</span>${isAdmin() ? `<button class="btn primary" data-act="uploadleads">${ICON.plus}Upload leads Excel</button>` : ''}</div></section>`;
+      $('#lb').innerHTML = needSql;
+      $('#vb').innerHTML = `<section class="panel"><div class="empty"><strong>${S.batches.size && UI.leads.who ? 'No lists for this person' : 'No leads yet'}</strong><span>${isAdmin() ? 'Upload a leads Excel and it will show here as a batch, with the date it was given.' : 'When Vivek uploads a leads list, it will show here.'}</span>${isAdmin() ? `<button class="btn primary" data-act="uploadleads">${ICON.plus}Upload leads Excel</button>` : ''}</div></section>`;
       return;
     }
     if (!u.batch || !S.batches.has(u.batch)) u.batch = bs[0].id;
-    $('#lb').innerHTML = `<div class="batches">${bs.map(b => { const st = batchStats(b.id, idx); const pct = st.open ? Math.round(st.reached / st.open * 100) : 0;
+    $('#lb').innerHTML = needSql + `<div class="batches">${bs.map(b => { const st = batchStats(b.id, idx); const pct = st.open ? Math.round(st.reached / st.open * 100) : 0;
       return `<button class="batch ${b.id === u.batch ? 'on' : ''}" data-act="batch" data-id="${b.id}">
-        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}</span>
+        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}${isAdmin() && 'assigned_to' in b ? ` · ${b.assigned_to ? 'For ' + esc(personName(b.assigned_to).split(' ')[0]) : 'For everyone'}` : ''}</span>
         <strong>${esc(b.name)}</strong>
         <span class="small">${st.open || !st.net ? `${st.reached} of ${st.open} called · ${st.new} not called${st.positive ? ` · ${st.positive} positive` : ''}${st.dropped ? ` · ${st.dropped} not relevant` : ''}` : ''}${st.net ? `${st.open ? ' · ' : ''}${st.net} in Banks &amp; network` : ''}</span>
         <span class="meter"><i style="width:${pct}%"></i></span></button>`; }).join('')}</div>`;
@@ -997,7 +1005,8 @@ VIEWS.leads = {
       && (!q || [l.name, l.location, l.industry, l.project, ...(l.contacts || []).map(p => p.name + ' ' + p.phone)].some(x => String(x || '').toLowerCase().includes(q))));
     rows.sort((a, b2) => String(a.l.priority || 'Z').localeCompare(String(b2.l.priority || 'Z')) || (a.l.rank ?? 9999) - (b2.l.rank ?? 9999));
     const by = b.created_by ? personName(b.created_by) : '';
-    $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div></div>
+    $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div>
+      ${isAdmin() && 'assigned_to' in b ? `<label class="row small" style="margin-top:6px;gap:6px">Given to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${callers().map(p => `<option value="${p.id}" ${b.assigned_to === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}<option value="" ${b.assigned_to ? '' : 'selected'}>Everyone</option></select></label>` : ''}</div>
       <span class="row small"><strong>${plural(rows.length, 'lead')}</strong>${u.status !== 'dropped' && batchStats(b.id, idx).dropped ? `<button class="btn sm ghost" data-act="showdropped">Show ${batchStats(b.id, idx).dropped} not relevant</button>` : ''}${isAdmin() ? `<span><button class="btn sm ghost danger" data-act="delbatch-ask" data-id="${b.id}">Delete batch</button></span>` : ''}</span></div>
       ${bst.net && bst.total ? `<div class="note" style="margin:12px 16px 0">${plural(bst.net, 'name')} from this list ${bst.net === 1 ? 'is a bank, consultant or CA firm and is' : 'are banks, consultants or CA firms and are'} in <a href="#network">Banks &amp; network</a>.</div>` : ''}
       ${batchDupes(b.id).length ? `<div class="note warn row" style="margin:12px 16px 0;justify-content:space-between"><span>${plural(batchDupes(b.id).length, 'company is', 'companies are')} listed more than once in this batch.</span><button class="btn sm primary" data-act="mergedupes" data-id="${b.id}">Merge into one lead per company</button></div>` : ''}
@@ -1011,6 +1020,12 @@ VIEWS.leads = {
           <td>${leadStatusHTML(st)}</td>
           <td class="n">${st.k === 'dropped' ? '' : `<button class="btn sm" data-act="leadlog" data-id="${l.id}">Log call</button>`}</td></tr>`; }).join('')}
       </tbody></table>` : (!bst.total && bst.net ? `<div class="empty"><strong>This list had only banks, consultants and CA firms</strong><span>All ${bst.net} are in Banks &amp; network, where you can call them.</span><a class="btn primary" href="#network">Open Banks &amp; network</a></div>` : u.status === 'new' && !q && !u.pri ? '<div class="empty"><strong>All leads in this batch are called</strong><span>Well done. Called leads are in Companies, Pipeline and Follow-ups.</span></div>' : '<div class="empty"><strong>No leads match</strong><span>Change the filters above.</span></div>')}</div></section>`;
+    $$('#vb select[data-act="batchwho"]').forEach(sel => sel.addEventListener('change', async e => {
+      const id = e.target.dataset.id, who = e.target.value || null;
+      const { data, error } = await sb.from('lead_batches').update({ assigned_to: who }).eq('id', id).select().single();
+      if (error) return fail(error);
+      S.batches.set(id, data); toast(who ? 'List given to ' + personName(who) : 'List is now for everyone'); updateCounts(); this.body();
+    }));
   },
 };
 function openLead(id) { S.drawerId = null; S.leadId = id; renderLeadDrawer(); }
@@ -1217,6 +1232,7 @@ function openLeadUpload() {
       <div class="grid2"><label class="f">Batch name<input type="text" id="up-name" placeholder="e.g. Maharashtra project leads"></label>
         <label class="f">Given to Shweta on<input type="date" id="up-date" value="${today()}"></label></div>
       <label class="f"><span>Note <span class="hint">(optional)</span></span><input type="text" id="up-notes" placeholder="e.g. Start with priority A"></label>
+      ${callers().length ? `<label class="f"><span>Give this list to</span><select id="up-who">${callers().map(p => `<option value="${p.id}">${esc(p.full_name || p.email)}</option>`).join('')}<option value="">Everyone</option></select></label>` : ''}
       <label class="f"><span>What is in this list?</span><select id="up-kind">
         <option value="auto">Read the Type column (clients to Leads, others to Banks &amp; network)</option>
         <option value="client">All clients / prospects (Leads)</option>
@@ -1233,6 +1249,7 @@ function openLeadUpload() {
         Banks &amp; network: <strong>${sp.net.length}</strong>${sp.net.length ? ` (${Object.entries(by).map(([k, n]) => `${n} ${esc(CAT[k].label)}`).join(', ')}). They show there straight away as Not called, with their persons, numbers and old remarks.` : ''}</div>`;
     };
     $('#up-kind', m).addEventListener('change', showSplit);
+    try { const w0 = localStorage.getItem('aas.upWho'); if ($('#up-who', m) && w0 !== null && [...$('#up-who', m).options].some(o => o.value === w0)) $('#up-who', m).value = w0; } catch (e) {}
     $('#up-file', m).addEventListener('change', async e => {
       const f = e.target.files[0]; if (!f) return; fileName = f.name;
       $('#up-err', m).textContent = ''; $('#up-out', m).textContent = 'Reading the file…'; $('#up-go', m).disabled = true;
@@ -1274,8 +1291,12 @@ function openLeadUpload() {
           if (e1) { if (/category/.test(e1.message || '')) throw new Error('The database is missing one update, so banks and consultants cannot be saved in their section yet. Run supabase/05_banks_network.sql in Supabase, then upload again.'); throw e1; }
           data.forEach(c => { S.companies.set(c.id, c); made.set(norm(c.name), c); });
         }
-        const { data: batch, error } = await sb.from('lead_batches').insert({ id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null }).select().single();
+        const who = $('#up-who', m) ? $('#up-who', m).value || null : null; try { localStorage.setItem('aas.upWho', who || ''); } catch (e) {}
+        const bRow = { id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null, assigned_to: who };
+        let { data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single();
+        if (error && /assigned_to/.test(error.message || '')) { delete bRow.assigned_to; ({ data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single()); if (!error) toast('Saved, but for everyone. Run 06_lead_owner.sql to give lists to one person.'); }
         if (error) throw error;
+        if (who && UI.leads.who && UI.leads.who !== who) UI.leads.who = who;
         S.batches.set(batch.id, batch);
         const rows = parsed.leads.map(({ _type, ...l }) => ({ ...l, id: uuid(), batch_id: bid, company_id: (made.get(norm(l.name)) || idx.get(norm(l.name)))?.id || null }));
         for (let i = 0; i < rows.length; i += 100) {
