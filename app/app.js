@@ -1781,7 +1781,7 @@ function openUserForm(id = null) {
   openModal(`<div class="mh"><h2>${p ? 'Manage login' : 'Add login'}</h2><button class="iconbtn" data-act="closemodal">${ICON.close}</button></div>
     <form class="mb" id="uf" autocomplete="off">
       <label class="f">Full name<input type="text" id="uf-name" value="${esc(p?.full_name || '')}" required></label>
-      ${p ? `<div class="f"><span class="small" style="font-weight:500">Email</span><span>${esc(p.email || '')}</span></div>` : '<label class="f">Email<input type="email" id="uf-email" required></label>'}
+      ${p ? `<div class="f" style="display:grid;gap:4px"><span class="small" style="font-weight:500">Email</span><span>${esc(p.email || '')}</span></div>` : '<label class="f">Email<input type="email" id="uf-email" required></label>'}
       <div class="grid2">
         <label class="f">Role<select id="uf-role" ${self ? 'disabled' : ''}><option value="user" ${p?.role !== 'admin' ? 'selected' : ''}>User (logs calls, works pipeline)</option><option value="admin" ${p?.role === 'admin' ? 'selected' : ''}>Admin (everything)</option></select></label>
         ${p ? `<label class="f">Status<select id="uf-active" ${self ? 'disabled' : ''}><option value="1" ${p.active ? 'selected' : ''}>Active</option><option value="0" ${!p.active ? 'selected' : ''}>Switched off (can't sign in)</option></select></label>` : '<span></span>'}
@@ -1789,8 +1789,25 @@ function openUserForm(id = null) {
       <label class="f"><span>${p ? 'Set a new password' : 'Password'} <span class="hint">${p ? 'Leave blank to keep the current one. ' : ''}At least 8 characters.</span></span>
         <div class="row" style="flex-wrap:nowrap"><input type="text" id="uf-pass" ${p ? '' : 'required'} minlength="8" autocomplete="new-password"><button type="button" class="btn sm" id="uf-gen">Generate</button></div></label>
       <div class="err" id="uf-err"></div>
+      ${p && !self ? `<div class="note warn" id="uf-delbox" style="display:grid;gap:8px"><strong>Delete this login</strong>
+        <span class="small">${esc(p.full_name || p.email)} will not be able to sign in again. Their ${plural([...S.acts.values()].filter(a => a.by_id === p.id).length, 'call')} and all history stay in BD Desk with their name. To stop access for a while instead, set Status to Switched off.</span>
+        ${[...S.batches.values()].some(b => b.assigned_to === p.id) ? `<label class="f"><span>Give their ${plural([...S.batches.values()].filter(b => b.assigned_to === p.id).length, 'leads list')} to</span><select id="uf-listsTo">${[...S.profiles.values()].filter(x => x.id !== p.id && x.active).sort((x, y) => (x.role === 'admin') - (y.role === 'admin')).map(x => `<option value="${x.id}">${esc(x.full_name || x.email)}</option>`).join('')}<option value="">Everyone</option></select></label>` : ''}
+        <span id="uf-delbtns"><button type="button" class="btn sm danger" id="uf-del">Delete login</button></span></div>` : ''}
     </form>
     <div class="mf"><button class="btn" data-act="closemodal">Cancel</button><button class="btn primary" id="uf-save">${p ? 'Save' : 'Create login'}</button></div>`, m => {
+    const del = $('#uf-del', m);
+    if (del) del.addEventListener('click', () => {
+      $('#uf-delbtns', m).innerHTML = `<span class="small"><strong>Sure? This cannot be undone.</strong></span> <button type="button" class="btn sm danger" id="uf-del2">Yes, delete login</button> <button type="button" class="btn sm ghost" id="uf-del0">No</button>`;
+      $('#uf-del0', m).addEventListener('click', () => openUserForm(id));
+      $('#uf-del2', m).addEventListener('click', async e => {
+        e.target.disabled = true; e.target.textContent = 'Deleting…';
+        try {
+          await callUsers({ action: 'delete', id: p.id, lists_to: $('#uf-listsTo', m)?.value || null });
+          closeModal(); toast('Login deleted. Their calls stay in BD Desk.');
+          await reloadProfiles(); await loadAll();
+        } catch (err) { $('#uf-err', m).textContent = /Unknown action/i.test(err.message) ? 'The manage-users function on Supabase is the old version. Paste the new index.ts into it and deploy, then try again.' : friendlyErr(err); e.target.disabled = false; e.target.textContent = 'Yes, delete login'; }
+      });
+    });
     $('#uf-gen', m).addEventListener('click', () => { $('#uf-pass', m).value = genPass(); });
     $('#uf-save', m).addEventListener('click', async () => {
       const err = $('#uf-err', m); err.textContent = '';

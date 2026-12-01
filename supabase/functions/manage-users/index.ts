@@ -1,6 +1,6 @@
 // Supabase Edge Function: manage-users
-// Lets the AAS CRM admin create logins, reset passwords, change roles and
-// switch accounts on/off. Runs on Supabase's servers, so the secret
+// Lets the AAS CRM admin create logins, reset passwords, change roles,
+// switch accounts on/off and delete logins. Runs on Supabase's servers, so the secret
 // service key never reaches the browser.
 //
 // Deploy: Supabase dashboard > Edge Functions > Deploy a new function >
@@ -100,6 +100,28 @@ Deno.serve(async (req) => {
         const { error } = await admin.from("profiles").update(profilePatch).eq("id", id);
         if (error) return json({ error: error.message }, 400);
       }
+      return json({ ok: true });
+    }
+
+    if (body.action === "delete") {
+      // Deletes the LOGIN only. Their calls, companies and history stay in the
+      // database with their name on them. Lists given to them move to someone else.
+      const id = String(body.id || "");
+      if (!id) return json({ error: "Missing user." }, 400);
+      if (id === caller.user.id) return json({ error: "You can't delete your own login." }, 400);
+      const { data: target } = await admin.from("profiles").select("full_name, email").eq("id", id).single();
+      const name = target?.full_name || target?.email || "Former user";
+      const to = body.lists_to ? String(body.lists_to) : null;
+
+      // keep the person's name on every call they logged
+      const { error: e1 } = await admin.from("activities").update({ by_name: name }).eq("by_id", id).is("by_name", null);
+      if (e1) return json({ error: e1.message }, 400);
+      // hand over their leads lists (ignored if the lists table or column is not there)
+      const { error: e2 } = await admin.from("lead_batches").update({ assigned_to: to }).eq("assigned_to", id);
+      if (e2 && !/assigned_to|lead_batches/.test(e2.message)) return json({ error: e2.message }, 400);
+
+      const { error: e3 } = await admin.auth.admin.deleteUser(id);
+      if (e3) return json({ error: e3.message }, 400);
       return json({ ok: true });
     }
 
