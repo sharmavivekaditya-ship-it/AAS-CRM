@@ -145,6 +145,7 @@ const UI = {
   reports: { mode: 'week', anchor: today(), by: '' },
   leads: { batch: '', pri: '', status: 'new', q: '', who: '' },
   network: { cat: '', q: '' },
+  overview: { period: 'week' },
 };
 const isAdmin = () => S.me?.role === 'admin';
 const meId = () => S.me?.id;
@@ -364,7 +365,7 @@ function friendlyErr(e) {
 function navHTML() {
   const links = ['today', 'leads', 'calls', 'pipeline', 'companies', 'network', 'followups', 'reports'];
   const adm = ['team', 'settings'];
-  const a = k => `<a href="#${k}" data-nav="${k}" class="${S.route === k ? 'on' : ''}"><span>${ROUTES[k]}</span><span class="count" data-count="${k}" hidden></span></a>`;
+  const a = k => `<a href="#${k}" data-nav="${k}" class="${S.route === k ? 'on' : ''}"><span>${k === 'today' && isAdmin() ? 'Overview' : ROUTES[k]}</span><span class="count" data-count="${k}" hidden></span></a>`;
   return `<nav class="nav">${links.map(a).join('')}${isAdmin() ? `<div class="eyebrow nav-label">Admin</div>${adm.map(a).join('')}` : ''}</nav>`;
 }
 function renderShell() {
@@ -407,7 +408,7 @@ function render() {
   if (!S.loaded) return;
   const v = VIEWS[S.route];
   $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === S.route));
-  $('#vt').textContent = ROUTES[S.route];
+  $('#vt').textContent = S.route === 'today' && isAdmin() ? 'Overview' : ROUTES[S.route];
   if (shownRoute !== S.route) { $('#view').innerHTML = v.shell ? v.shell() : '<div id="vb"></div>'; shownRoute = S.route; v.wire?.(); }
   v.body();
   updateCounts();
@@ -463,11 +464,12 @@ const VIEWS = {};
 /* ---------- Today ---------- */
 VIEWS.today = {
   body() {
+    if (isAdmin()) return adminOverview();
     const t = today(), wk = weekStart(t), wkEnd = addDays(wk, 6);
     const acts = [...S.acts.values()];
     const todays = acts.filter(a => a.call_date === t).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     const mine = isAdmin() ? todays : todays.filter(a => a.by_id === meId());
-    const weekN = acts.filter(a => a.call_date >= wk && a.call_date <= wkEnd).length;
+    const weekN = acts.filter(a => a.call_date >= wk && a.call_date <= wkEnd && (isAdmin() || a.by_id === meId())).length;
     const tgt = S.settings.daily_target || 10;
     const wkTgt = tgt * workdaysIn(wk, wkEnd);
     const cos = [...S.companies.values()];
@@ -479,7 +481,7 @@ VIEWS.today = {
     $('#view').innerHTML = `
       <div><div class="eyebrow">${esc(fDay(t))}</div><h2 style="margin-top:4px">Good ${new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 17 ? 'afternoon' : 'evening'}, ${esc(firstName(S.me.full_name) || 'there')}</h2></div>
       <div class="stats">
-        <div class="stat"><span class="eyebrow">Calls today</span><span class="v">${todays.length}<small> / ${tgt}</small></span><div class="meter"><i style="width:${pct(todays.length, tgt)}%"></i></div></div>
+        <div class="stat"><span class="eyebrow">Calls today</span><span class="v">${mine.length}<small> / ${tgt}</small></span><div class="meter"><i style="width:${pct(mine.length, tgt)}%"></i></div></div>
         <div class="stat"><span class="eyebrow">This week</span><span class="v">${weekN}<small> / ${wkTgt}</small></span><div class="meter"><i style="width:${pct(weekN, wkTgt)}%"></i></div></div>
         <div class="stat"><span class="eyebrow">Follow-ups today</span><span class="v">${due.length}</span><span class="small muted">${due.length ? 'Due before end of day' : 'Nothing due'}</span></div>
         <div class="stat"><span class="eyebrow">Overdue</span><span class="v ${over.length ? 'alert' : ''}">${over.length}</span><span class="small muted">${over.length ? 'Missed follow-up dates' : 'All caught up'}</span></div>
@@ -503,6 +505,121 @@ VIEWS.today = {
       </div>`;
   },
 };
+/* ---------- Admin overview (Vivek's home page) ---------- */
+const OPEN_STAGES = ['opportunity', 'opp_rating', 'mtg_sched', 'mtg_done', 'docs', 'proposal'];
+const PERSON_TONES = ['var(--t-blue)', 'var(--t-teal)', 'var(--t-violet)', 'var(--t-olive)', 'var(--t-indigo)', 'var(--t-cyan)'];
+function adminOverview() {
+  const t = today(), P = UI.overview.period;
+  const [from, to] = P === 'today' ? [t, t] : P === 'month' ? [monthStart(t), monthEnd(t)] : [weekStart(t), addDays(weekStart(t), 6)];
+  const acts = [...S.acts.values()];
+  const inP = acts.filter(a => a.call_date >= from && a.call_date <= to);
+  const tgt = S.settings.daily_target || 10;
+  // people: active callers, plus anyone who logged calls in the period
+  const ids = new Set(callers().map(p => p.id)); inP.forEach(a => a.by_id && ids.add(a.by_id));
+  const people = [...ids].map(id => S.profiles.get(id) || { id, full_name: 'Unknown' }).sort((a, b) => (a.role === 'admin') - (b.role === 'admin') || String(a.full_name).localeCompare(String(b.full_name)));
+  const tone = id => PERSON_TONES[Math.max(0, people.findIndex(p => p.id === id)) % PERSON_TONES.length];
+  const nCallers = Math.max(1, callers().length);
+  const wdP = workdaysIn(from, P === 'today' ? t : (to > t ? t : to)) || 1;
+  const teamTgt = tgt * nCallers * (P === 'today' ? 1 : workdaysIn(from, to));
+  const conn = a => !NOT_CONNECTED.has(a.outcome);
+  const pct = (n, d) => d ? Math.round(n / d * 100) : 0;
+  const cos = [...S.companies.values()]; const la = lastActsMap();
+  const openCos = cos.filter(c => !isNet(c) && OPEN_STAGES.includes(c.stage));
+  const openCr = openCos.reduce((s2, c) => s2 + (Number(c.amount_cr) || 0), 0);
+  const owner = c => la.get(c.id)?.by_id || null;
+  const over = cos.filter(c => c.next_follow_up && c.next_follow_up < t);
+  const noDate = cos.filter(c => !isNet(c) && OPEN_STAGES.concat(['callback']).includes(c.stage) && !c.next_follow_up);
+  const mtgs = cos.filter(c => c.meeting_date && c.meeting_date >= t && c.meeting_date <= addDays(t, 7)).sort((a, b) => a.meeting_date.localeCompare(b.meeting_date));
+  const won = inP.filter(a => a.outcome === 'won').length;
+  const label = P === 'today' ? 'today' : P === 'month' ? 'this month' : 'this week';
+
+  // per person
+  const rowsP = people.map(p => {
+    const mine = inP.filter(a => a.by_id === p.id), tdy = acts.filter(a => a.by_id === p.id && a.call_date === t);
+    const last = acts.filter(a => a.by_id === p.id).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+    const days = P === 'today' ? 1 : wdP;
+    return { p, mine, tdy, last, avg: mine.length / days, ov: over.filter(c => owner(c) === p.id).length,
+      lists: sortedBatchesAll().filter(b => b.assigned_to === p.id) };
+  });
+
+  // last 10 working days, stacked by person
+  const days = []; for (let d = t; days.length < 10; d = addDays(d, -1)) if (isWorkday(d)) days.unshift(d);
+  const dayTot = d => acts.filter(a => a.call_date === d).length;
+  const maxDay = Math.max(tgt * nCallers, ...days.map(dayTot), 1);
+
+  // lists coverage
+  const idx = coByNorm();
+  const lists = sortedBatchesAll().map(b => ({ b, st: batchStats(b.id, idx) })).filter(x => x.st.total);
+
+  const timeOf = a => { if (!a?.created_at) return ''; const d = new Date(a.created_at); return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' }); };
+  const seg = [['today', 'Today'], ['week', 'This week'], ['month', 'This month']];
+  const recent = acts.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8);
+
+  $('#view').innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:flex-end">
+      <div><div class="eyebrow">${esc(fDay(t))}</div><h2 style="margin-top:4px">Team overview</h2></div>
+      <div class="seg" role="group" aria-label="Period">${seg.map(([k, l]) => `<button data-act="ovp" data-k="${k}" class="${P === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </div>
+    <div class="funnel">
+      <div><span class="eyebrow">Calls ${label}</span><span class="v">${inP.length}<small class="muted" style="font-size:13px"> / ${teamTgt}</small></span><div class="meter"><i style="width:${Math.min(100, pct(inP.length, teamTgt))}%"></i></div><span class="p">${pct(inP.length, teamTgt)}% of team target</span></div>
+      <div><span class="eyebrow">Connected</span><span class="v">${inP.filter(conn).length}</span><span class="p">${pct(inP.filter(conn).length, inP.length)}% of calls</span></div>
+      <div><span class="eyebrow">Positive</span><span class="v">${inP.filter(a => POSITIVE.has(a.outcome)).length}</span><span class="p">${pct(inP.filter(a => POSITIVE.has(a.outcome)).length, inP.filter(conn).length)}% of connected</span></div>
+      <div><span class="eyebrow">Meetings fixed</span><span class="v">${inP.filter(a => a.outcome === 'mtg_sched').length}</span><span class="p">${mtgs.length} in next 7 days</span></div>
+      <div><span class="eyebrow">Open pipeline</span><span class="v">${openCos.length}</span><span class="p">${openCr ? crore(openCr) + ' in requirements' : 'opportunities to proposals'}</span></div>
+      <div><span class="eyebrow">Mandates ${label}</span><span class="v">${won}</span><span class="p">${cos.filter(c => c.stage === 'won').length} signed in all</span></div>
+    </div>
+
+    <section class="panel"><div class="ph"><h2>Team</h2><span class="muted small">Daily target ${tgt} calls per person</span></div>
+      <div class="pb flush tablewrap"><table class="t"><thead><tr><th>Person</th><th style="min-width:150px">Today</th><th>Last call</th><th class="n">Calls ${label}</th><th class="n">Per day</th><th class="n">Connected</th><th class="n">Positive</th><th class="n">Meetings</th><th class="n">Profiles sent</th><th class="n">Overdue</th><th class="n">Lists</th></tr></thead><tbody>
+      ${rowsP.map(r => { const m = r.mine; return `<tr>
+        <td><span class="row" style="gap:8px;flex-wrap:nowrap"><i style="width:9px;height:9px;border-radius:2px;background:${tone(r.p.id)};flex:none"></i><strong>${esc(r.p.full_name || r.p.email)}</strong></span>${r.p.role === 'admin' ? '<div class="small muted">Admin</div>' : ''}</td>
+        <td><span class="num"><strong>${r.tdy.length}</strong> / ${tgt}</span><div class="meter"><i style="width:${Math.min(100, pct(r.tdy.length, tgt))}%"></i></div></td>
+        <td class="small">${r.last ? (r.last.call_date === t ? timeOf(r.last) + ' today' : esc(fShort(r.last.call_date)) + ', ' + ago(r.last.call_date)) : '<span class="muted">Never</span>'}</td>
+        <td class="n"><strong>${m.length}</strong></td>
+        <td class="n">${r.avg.toFixed(1)}</td>
+        <td class="n">${m.filter(conn).length} <span class="muted small">${pct(m.filter(conn).length, m.length)}%</span></td>
+        <td class="n">${m.filter(a => POSITIVE.has(a.outcome)).length}</td>
+        <td class="n">${m.filter(a => ['mtg_sched', 'mtg_done'].includes(a.outcome)).length}</td>
+        <td class="n">${m.filter(a => a.profile_shared).length}</td>
+        <td class="n">${r.ov ? `<strong style="color:var(--t-red)">${r.ov}</strong>` : '<span class="muted">0</span>'}</td>
+        <td class="n">${r.lists.length}</td></tr>`; }).join('')}
+      </tbody></table></div></section>
+
+    <div class="cols">
+      <section class="panel"><div class="ph"><h2>Calls per day</h2><span class="muted small">Last 10 working days · dashed line: team target ${tgt * nCallers}</span></div>
+        <div class="pb"><div class="daychart">${days.map(d => { const n = dayTot(d);
+          return `<div class="col"><div class="b stackb" style="height:${Math.round(n / maxDay * 110)}px;background:none;display:flex;flex-direction:column-reverse;overflow:visible">${people.map(p => { const k = acts.filter(a => a.call_date === d && a.by_id === p.id).length; return k ? `<i title="${esc(p.full_name)}: ${k}" style="display:block;height:${n ? k / n * 100 : 0}%;background:${tone(p.id)}"></i>` : ''; }).join('')}<span>${n}</span></div><span class="lbl">${d === t ? 'Today' : DOW[dow(d)] + ' ' + D(d).getDate()}</span></div>`; }).join('')}
+          <div class="target" style="bottom:${Math.round(tgt * nCallers / maxDay * 110) + 24}px"><em>${tgt * nCallers}</em></div></div>
+          <div class="row small" style="margin-top:10px;gap:14px">${people.map(p => `<span class="row" style="gap:6px"><i style="width:9px;height:9px;border-radius:2px;background:${tone(p.id)}"></i>${esc(firstName(p.full_name) || p.email)}</span>`).join('')}</div></div></section>
+      <section class="panel"><div class="ph"><h2>Open pipeline</h2><a class="btn sm ghost" href="#pipeline">Open pipeline</a></div>
+        <div class="pb bars">${STAGES.filter(st => !st.closed && st.k !== 'new').map(st => { const L = cos.filter(c => !isNet(c) && c.stage === st.k); const cr = L.reduce((s2, c) => s2 + (Number(c.amount_cr) || 0), 0); const mx = Math.max(1, ...STAGES.map(x => cos.filter(c => !isNet(c) && c.stage === x.k).length));
+          return `<div class="bar tone-${st.tone}"><span>${st.label}</span><div class="track"><div class="fill" style="width:${L.length / mx * 100}%;background:var(--c)"></div></div><span class="n">${L.length}</span></div>${cr ? `<div class="small muted" style="margin:-6px 0 0 150px">${crore(cr)}</div>` : ''}`; }).join('')}</div></section>
+    </div>
+
+    <section class="panel"><div class="ph"><h2>Leads lists</h2><a class="btn sm ghost" href="#leads">Open leads</a></div>
+      <div class="pb flush tablewrap">${lists.length ? `<table class="t"><thead><tr><th>List</th><th>Given to</th><th>Given on</th><th style="min-width:160px">Called</th><th class="n">Not called</th><th class="n">Positive</th><th class="n">Not relevant</th><th>Last call from list</th></tr></thead><tbody>
+      ${lists.map(({ b, st }) => { const ls = [...S.leads.values()].filter(l => l.batch_id === b.id); const lastDate = ls.map(l => leadState(l, idx)).filter(x => x.last).map(x => x.last.call_date).sort().pop();
+        const stale = st.new && (!lastDate || diffDays(lastDate, t) >= 3);
+        return `<tr class="click" data-act="ovbatch" data-id="${b.id}"><td><strong>${esc(b.name)}</strong></td><td>${b.assigned_to ? esc(personName(b.assigned_to)) : '<span class="muted">Everyone</span>'}</td><td class="small">${esc(fShort(b.provided_on))} · ${ago(b.provided_on)}</td>
+          <td><span class="num">${st.reached} of ${st.open}</span> <span class="muted small">${pct(st.reached, st.open)}%</span><div class="meter"><i style="width:${pct(st.reached, st.open)}%"></i></div></td>
+          <td class="n">${st.new}</td><td class="n">${st.positive || '<span class="muted">0</span>'}</td><td class="n">${st.dropped || '<span class="muted">0</span>'}</td>
+          <td class="small">${lastDate ? esc(fShort(lastDate)) + ', ' + ago(lastDate) : '<span class="muted">Not started</span>'}${stale ? ' <span class="chip tone-red">Idle</span>' : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty"><span>No leads lists yet.</span></div>'}</div></section>
+
+    <div class="cols">
+      <div class="stack">
+        <section class="panel"><div class="ph"><h2>Needs attention</h2></div>
+          <div class="pb flush list">
+            <div class="li"><span class="t">Overdue follow-ups</span><div class="r"><strong style="color:${over.length ? 'var(--t-red)' : 'inherit'}">${over.length}</strong></div><span class="s">${people.map(p => { const n = over.filter(c => owner(c) === p.id).length; return n ? esc(firstName(p.full_name)) + ' ' + n : ''; }).filter(Boolean).join(' · ') || 'None'}</span></div>
+            <div class="li"><span class="t">Live leads with no next date</span><div class="r"><strong>${noDate.length}</strong></div><span class="s">${noDate.slice(0, 4).map(c => esc(c.name)).join(', ')}${noDate.length > 4 ? '…' : ''}</span></div>
+            <div class="li"><span class="t">Positive this period, no meeting yet</span><div class="r"><strong>${cos.filter(c => ['opportunity', 'opp_rating'].includes(c.stage) && !c.meeting_date && inP.some(a => a.company_id === c.id)).length}</strong></div><span class="s">Funding or rating opportunity, meeting not fixed</span></div>
+          </div><div class="pb"><a class="btn sm" href="#followups">Open follow-ups</a></div></section>
+        <section class="panel"><div class="ph"><h2>Meetings in the next 7 days</h2><span class="muted small">${mtgs.length}</span></div>
+          <div class="pb flush list">${mtgs.length ? mtgs.map(c => `<div class="li"><span class="t" data-act="open" data-id="${c.id}">${esc(c.name)}</span><div class="r">${dueHTML(c.meeting_date, c.meeting_time)}</div><span class="s">${esc([primaryContact(c)?.name, owner(c) ? 'fixed by ' + firstName(personName(owner(c))) : ''].filter(Boolean).join(' · '))}</span></div>`).join('') : '<div class="empty"><span>No meetings fixed for the next 7 days.</span></div>'}</div></section>
+      </div>
+      <section class="panel"><div class="ph"><h2>Latest calls</h2><a class="btn sm ghost" href="#calls">Call log</a></div>
+        <div class="pb flush list">${recent.length ? recent.map(a => { const c = S.companies.get(a.company_id); return `<div class="li"><span class="t" data-act="open" data-id="${a.company_id}">${esc(c?.name || 'Company')}</span><div class="r">${chip(a.outcome)}</div><span class="s"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${tone(a.by_id)};margin-right:5px"></i>${esc(firstName(byName(a)))} · ${a.call_date === t ? timeOf(a) : esc(fShort(a.call_date))}${a.person ? ' · ' + esc(a.person) : ''}</span>${a.remarks ? `<div class="rem">${esc(a.remarks)}</div>` : ''}</div>`; }).join('') : '<div class="empty"><span>No calls yet.</span></div>'}</div></section>
+    </div>`;
+}
 function fuRow(c, last) {
   const p = primaryContact(c);
   return `<div class="li">
@@ -922,6 +1039,7 @@ function batchStats(bid, idx) {
 // Users see only their own lists; the admin sees all, or one person's with the "Lists of" filter.
 const callers = () => [...S.profiles.values()].filter(p => p.active !== false && p.role !== 'admin').sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
 const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !b.assigned_to : b.assigned_to === UI.leads.who)) : (!b.assigned_to || b.assigned_to === meId());
+const sortedBatchesAll = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const sortedBatches = () => [...S.batches.values()].filter(canSeeBatch).sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const ago = d => { const n = diffDays(d, today()); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
 const priChip = p => p ? `<span class="pri pri-${esc(String(p).toUpperCase())}" title="Priority ${esc(p)}">${esc(p)}</span>` : '';
@@ -1936,6 +2054,8 @@ document.addEventListener('click', async e => {
     case 'leaddel-ask': $('#ld-del').innerHTML = `<span class="small">Remove this lead from BD Desk?</span> <button class="btn sm danger solid" data-act="leaddel" data-id="${id}">Remove</button>`; return;
     case 'leaddel': try { await delRow('leads', id); S.leads.delete(id); closeDrawer(); scheduleRender(); toast('Lead deleted'); } catch (err) { fail(err); } return;
     case 'leadrestore': try { await patchLead(id, { dropped: false }); toast('Lead restored'); } catch (err) { fail(err); } return;
+    case 'ovp': UI.overview.period = el.dataset.k; return adminOverview();
+    case 'ovbatch': UI.leads.who = ''; UI.leads.batch = id; location.hash = 'leads'; return;
     case 'batch': UI.leads.batch = id; return VIEWS.leads.body();
     case 'lpri': UI.leads.pri = el.dataset.k; $$('[data-act="lpri"]').forEach(b => b.classList.toggle('on', b === el)); return VIEWS.leads.body();
     case 'uploadleads': return openLeadUpload();
