@@ -1038,6 +1038,9 @@ function batchStats(bid, idx) {
 // each leads list belongs to one person (lead_batches.assigned_to). A list with nobody set is for everyone.
 // Users see only their own lists; the admin sees all, or one person's with the "Lists of" filter.
 const callers = () => [...S.profiles.values()].filter(p => p.active !== false && p.role !== 'admin').sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
+// who a list can be given to: each caller, the admin alone (hidden from the team), or everyone
+const ownerOptions = cur => callers().map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')
+  + `<option value="${meId()}" ${cur === meId() ? 'selected' : ''}>Only me (hidden from team)</option><option value="" ${cur === null ? 'selected' : ''}>Everyone</option>`;
 const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !b.assigned_to : b.assigned_to === UI.leads.who)) : (!b.assigned_to || b.assigned_to === meId());
 const sortedBatchesAll = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const sortedBatches = () => [...S.batches.values()].filter(canSeeBatch).sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
@@ -1082,7 +1085,7 @@ VIEWS.leads = {
     return `<div id="lb"></div>
       <div class="filters">
         <div class="seg" role="group" aria-label="Priority">${[['', 'All'], ['A', 'A'], ['B', 'B'], ['C', 'C']].map(([k, l]) => `<button data-act="lpri" data-k="${k}" class="${u.pri === k ? 'on' : ''}">${k ? 'Priority ' + l : l}</button>`).join('')}</div>
-        ${isAdmin() && callers().length > 1 ? `<select id="ld-who" aria-label="Lists of" style="width:auto"><option value="">Lists of: everyone</option>${callers().map(p => `<option value="${p.id}">Lists of: ${esc(p.full_name || p.email)}</option>`).join('')}<option value="none">Lists for everyone</option></select>` : ''}
+        ${isAdmin() && callers().length ? `<select id="ld-who" aria-label="Lists of" style="width:auto"><option value="">Lists of: everyone</option>${callers().map(p => `<option value="${p.id}">Lists of: ${esc(p.full_name || p.email)}</option>`).join('')}<option value="${meId()}">Lists of: only me</option><option value="none">Lists for everyone</option></select>` : ''}
         <select id="ld-st" aria-label="Status"><option value="new">To call (not called yet)</option><option value="called">Called (now in Companies)</option><option value="positive">Positive only</option><option value="">All leads</option><option value="dropped">Not relevant</option></select>
         <input type="search" id="ld-q" placeholder="Filter by company, place, person" value="${esc(u.q)}" style="width:min(260px,100%)">
         <span style="flex:1"></span>
@@ -1111,7 +1114,7 @@ VIEWS.leads = {
     if (!u.batch || !S.batches.has(u.batch)) u.batch = bs[0].id;
     $('#lb').innerHTML = needSql + `<div class="batches">${bs.map(b => { const st = batchStats(b.id, idx); const pct = st.open ? Math.round(st.reached / st.open * 100) : 0;
       return `<button class="batch ${b.id === u.batch ? 'on' : ''}" data-act="batch" data-id="${b.id}">
-        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}${isAdmin() && 'assigned_to' in b ? ` · ${b.assigned_to ? 'For ' + esc(personName(b.assigned_to).split(' ')[0]) : 'For everyone'}` : ''}</span>
+        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}${isAdmin() && 'assigned_to' in b ? ` · ${b.assigned_to === meId() ? 'Only you' : b.assigned_to ? 'For ' + esc(personName(b.assigned_to).split(' ')[0]) : 'For everyone'}` : ''}</span>
         <strong>${esc(b.name)}</strong>
         <span class="small">${st.open || !st.net ? `${st.reached} of ${st.open} called · ${st.new} not called${st.positive ? ` · ${st.positive} positive` : ''}${st.dropped ? ` · ${st.dropped} not relevant` : ''}` : ''}${st.net ? `${st.open ? ' · ' : ''}${st.net} in Banks &amp; network` : ''}</span>
         <span class="meter"><i style="width:${pct}%"></i></span></button>`; }).join('')}</div>`;
@@ -1124,7 +1127,7 @@ VIEWS.leads = {
     rows.sort((a, b2) => String(a.l.priority || 'Z').localeCompare(String(b2.l.priority || 'Z')) || (a.l.rank ?? 9999) - (b2.l.rank ?? 9999));
     const by = b.created_by ? personName(b.created_by) : '';
     $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div>
-      ${isAdmin() && 'assigned_to' in b ? `<label class="row small" style="margin-top:6px;gap:6px">Given to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${callers().map(p => `<option value="${p.id}" ${b.assigned_to === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')}<option value="" ${b.assigned_to ? '' : 'selected'}>Everyone</option></select></label>` : ''}</div>
+      ${isAdmin() && 'assigned_to' in b ? `<label class="row small" style="margin-top:6px;gap:6px">Given to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${ownerOptions(b.assigned_to || null)}</select></label>` : ''}</div>
       <span class="row small"><strong>${plural(rows.length, 'lead')}</strong>${u.status !== 'dropped' && batchStats(b.id, idx).dropped ? `<button class="btn sm ghost" data-act="showdropped">Show ${batchStats(b.id, idx).dropped} not relevant</button>` : ''}${isAdmin() ? `<span><button class="btn sm ghost danger" data-act="delbatch-ask" data-id="${b.id}">Delete batch</button></span>` : ''}</span></div>
       ${bst.net && bst.total ? `<div class="note" style="margin:12px 16px 0">${plural(bst.net, 'name')} from this list ${bst.net === 1 ? 'is a bank, consultant or CA firm and is' : 'are banks, consultants or CA firms and are'} in <a href="#network">Banks &amp; network</a>.</div>` : ''}
       ${batchDupes(b.id).length ? `<div class="note warn row" style="margin:12px 16px 0;justify-content:space-between"><span>${plural(batchDupes(b.id).length, 'company is', 'companies are')} listed more than once in this batch.</span><button class="btn sm primary" data-act="mergedupes" data-id="${b.id}">Merge into one lead per company</button></div>` : ''}
@@ -1350,7 +1353,7 @@ function openLeadUpload() {
       <div class="grid2"><label class="f">Batch name<input type="text" id="up-name" placeholder="e.g. Maharashtra project leads"></label>
         <label class="f">Given to Shweta on<input type="date" id="up-date" value="${today()}"></label></div>
       <label class="f"><span>Note <span class="hint">(optional)</span></span><input type="text" id="up-notes" placeholder="e.g. Start with priority A"></label>
-      ${callers().length ? `<label class="f"><span>Give this list to</span><select id="up-who">${callers().map(p => `<option value="${p.id}">${esc(p.full_name || p.email)}</option>`).join('')}<option value="">Everyone</option></select></label>` : ''}
+      ${callers().length ? `<label class="f"><span>Give this list to</span><select id="up-who">${ownerOptions('__none')}</select></label>` : ''}
       <label class="f"><span>What is in this list?</span><select id="up-kind">
         <option value="auto">Read the Type column (clients to Leads, others to Banks &amp; network)</option>
         <option value="client">All clients / prospects (Leads)</option>
