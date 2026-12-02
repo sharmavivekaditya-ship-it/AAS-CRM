@@ -539,7 +539,7 @@ function adminOverview() {
     const last = acts.filter(a => a.by_id === p.id).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
     const days = P === 'today' ? 1 : wdP;
     return { p, mine, tdy, last, avg: mine.length / days, ov: over.filter(c => owner(c) === p.id).length,
-      lists: sortedBatchesAll().filter(b => b.assigned_to === p.id) };
+      lists: sortedBatchesAll().filter(b => visTo(b).includes(p.id)) };
   });
 
   // last 10 working days, stacked by person
@@ -600,7 +600,7 @@ function adminOverview() {
       <div class="pb flush tablewrap">${lists.length ? `<table class="t"><thead><tr><th>List</th><th>Given to</th><th>Given on</th><th style="min-width:160px">Called</th><th class="n">Not called</th><th class="n">Positive</th><th class="n">Not relevant</th><th>Last call from list</th></tr></thead><tbody>
       ${lists.map(({ b, st }) => { const ls = [...S.leads.values()].filter(l => l.batch_id === b.id); const lastDate = ls.map(l => leadState(l, idx)).filter(x => x.last).map(x => x.last.call_date).sort().pop();
         const stale = st.new && (!lastDate || diffDays(lastDate, t) >= 3);
-        return `<tr class="click" data-act="ovbatch" data-id="${b.id}"><td><strong>${esc(b.name)}</strong></td><td>${b.assigned_to ? esc(personName(b.assigned_to)) : '<span class="muted">Everyone</span>'}</td><td class="small">${esc(fShort(b.provided_on))} · ${ago(b.provided_on)}</td>
+        return `<tr class="click" data-act="ovbatch" data-id="${b.id}"><td><strong>${esc(b.name)}</strong></td><td>${visNames(b) ? esc(visNames(b)) : '<span class="muted">Hidden</span>'}</td><td class="small">${esc(fShort(b.provided_on))} · ${ago(b.provided_on)}</td>
           <td><span class="num">${st.reached} of ${st.open}</span> <span class="muted small">${pct(st.reached, st.open)}%</span><div class="meter"><i style="width:${pct(st.reached, st.open)}%"></i></div></td>
           <td class="n">${st.new}</td><td class="n">${st.positive || '<span class="muted">0</span>'}</td><td class="n">${st.dropped || '<span class="muted">0</span>'}</td>
           <td class="small">${lastDate ? esc(fShort(lastDate)) + ', ' + ago(lastDate) : '<span class="muted">Not started</span>'}${stale ? ' <span class="chip tone-red">Idle</span>' : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty"><span>No leads lists yet.</span></div>'}</div></section>
@@ -1035,14 +1035,28 @@ function batchStats(bid, idx) {
   st.open = st.total - st.dropped;
   return st;
 }
-// each leads list belongs to one person (lead_batches.assigned_to). A list with nobody set is for everyone.
-// Users see only their own lists; the admin sees all, or one person's with the "Lists of" filter.
+// Users see only the lists shared with them; the admin sees all, or one person's with the "Lists of" filter.
 const callers = () => [...S.profiles.values()].filter(p => p.active !== false && p.role !== 'admin').sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
-// who a list can be given to: each caller, the admin alone (hidden from the team), or everyone
-const ownerOptions = cur => callers().map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')
-  + [...S.profiles.values()].filter(p => p.active !== false && p.role === 'admin' && p.id !== meId()).map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)} (admin, sees all lists)</option>`).join('')
-  + `<option value="${meId()}" ${cur === meId() ? 'selected' : ''}>Only me (hidden from team)</option><option value="" ${cur === null ? 'selected' : ''}>Everyone</option>`;
-const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !b.assigned_to : b.assigned_to === UI.leads.who)) : (!b.assigned_to || b.assigned_to === meId());
+// people a list can be shared with (admins always see every list, so they are not listed)
+const sharable = () => callers();
+// who can see a list: lead_batches.visible_to (any number of people; empty = hidden from team).
+// Before 08_list_sharing.sql is run, fall back to the single assigned_to (null = everyone).
+const visTo = b => Array.isArray(b.visible_to) ? b.visible_to
+  : b.assigned_to ? (S.profiles.get(b.assigned_to)?.role === 'admin' ? [] : [b.assigned_to]) : callers().map(p => p.id);
+const visNames = b => { const v = visTo(b).filter(id => S.profiles.has(id)); return v.length ? v.map(id => firstName(personName(id))).join(', ') : ''; };
+const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !visTo(b).length : visTo(b).includes(UI.leads.who))) : visTo(b).includes(meId());
+async function saveVis(id, arr) {
+  arr = [...new Set(arr.filter(Boolean))];
+  const row = { visible_to: arr, assigned_to: arr[0] || meId() };
+  let { data, error } = await sb.from('lead_batches').update(row).eq('id', id).select().single();
+  if (error && /visible_to/.test(error.message || '')) {
+    if (arr.length > 1) throw new Error('To show a list to more than one person, run supabase/08_list_sharing.sql in Supabase first.');
+    ({ data, error } = await sb.from('lead_batches').update({ assigned_to: row.assigned_to }).eq('id', id).select().single());
+  }
+  if (error) throw error;
+  S.batches.set(id, data); return data;
+}
+const visBoxes = (name, cur) => sharable().map(p => `<label class="row" style="gap:5px;flex-wrap:nowrap"><input type="checkbox" name="${name}" value="${p.id}" ${cur.includes(p.id) ? 'checked' : ''}>${esc(p.full_name || p.email)}</label>`).join('');
 const sortedBatchesAll = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const sortedBatches = () => [...S.batches.values()].filter(canSeeBatch).sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const ago = d => { const n = diffDays(d, today()); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
@@ -1086,7 +1100,7 @@ VIEWS.leads = {
     return `<div id="lb"></div>
       <div class="filters">
         <div class="seg" role="group" aria-label="Priority">${[['', 'All'], ['A', 'A'], ['B', 'B'], ['C', 'C']].map(([k, l]) => `<button data-act="lpri" data-k="${k}" class="${u.pri === k ? 'on' : ''}">${k ? 'Priority ' + l : l}</button>`).join('')}</div>
-        ${isAdmin() && callers().length ? `<select id="ld-who" aria-label="Lists of" style="width:auto"><option value="">Lists of: everyone</option>${callers().map(p => `<option value="${p.id}">Lists of: ${esc(p.full_name || p.email)}</option>`).join('')}<option value="${meId()}">Lists of: only me</option><option value="none">Lists for everyone</option></select>` : ''}
+        ${isAdmin() && callers().length ? `<select id="ld-who" aria-label="Lists of" style="width:auto"><option value="">Lists of: everyone</option>${callers().map(p => `<option value="${p.id}">Lists of: ${esc(p.full_name || p.email)}</option>`).join('')}<option value="none">Hidden lists (only admins)</option></select>` : ''}
         <select id="ld-st" aria-label="Status"><option value="new">To call (not called yet)</option><option value="called">Called (now in Companies)</option><option value="positive">Positive only</option><option value="">All leads</option><option value="dropped">Not relevant</option></select>
         <input type="search" id="ld-q" placeholder="Filter by company, place, person" value="${esc(u.q)}" style="width:min(260px,100%)">
         <span style="flex:1"></span>
@@ -1105,7 +1119,7 @@ VIEWS.leads = {
     if (S.leadsMissing) {
       $('#lb').innerHTML = ''; $('#vb').innerHTML = `<div class="banner">The Leads section isn't set up in the database yet. ${isAdmin() ? 'Run <code>supabase/03_leads.sql</code> in the Supabase SQL Editor, then refresh.' : 'Please tell Vivek.'}</div>`; return;
     }
-    const needSql = isAdmin() && S.batches.size && ![...S.batches.values()].some(b => 'assigned_to' in b)
+    const needSql = isAdmin() && S.batches.size && ![...S.batches.values()].some(b => 'assigned_to' in b || Array.isArray(b.visible_to))
       ? `<div class="banner" style="margin-bottom:14px">Lists can't be given to one person yet, so everyone sees every list. Run <code>supabase/06_lead_owner.sql</code> in the Supabase SQL Editor, then refresh.</div>` : '';
     if (!bs.length) {
       $('#lb').innerHTML = needSql;
@@ -1115,7 +1129,7 @@ VIEWS.leads = {
     if (!u.batch || !S.batches.has(u.batch)) u.batch = bs[0].id;
     $('#lb').innerHTML = needSql + `<div class="batches">${bs.map(b => { const st = batchStats(b.id, idx); const pct = st.open ? Math.round(st.reached / st.open * 100) : 0;
       return `<button class="batch ${b.id === u.batch ? 'on' : ''}" data-act="batch" data-id="${b.id}">
-        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}${isAdmin() && 'assigned_to' in b ? ` · ${b.assigned_to === meId() ? 'Only you' : b.assigned_to ? 'For ' + esc(personName(b.assigned_to).split(' ')[0]) : 'For everyone'}` : ''}</span>
+        <span class="eyebrow">Given ${esc(fMed(b.provided_on))} · ${ago(b.provided_on)}${isAdmin() ? ` · ${visNames(b) ? 'For ' + esc(visNames(b)) : 'Hidden'}` : ''}</span>
         <strong>${esc(b.name)}</strong>
         <span class="small">${st.open || !st.net ? `${st.reached} of ${st.open} called · ${st.new} not called${st.positive ? ` · ${st.positive} positive` : ''}${st.dropped ? ` · ${st.dropped} not relevant` : ''}` : ''}${st.net ? `${st.open ? ' · ' : ''}${st.net} in Banks &amp; network` : ''}</span>
         <span class="meter"><i style="width:${pct}%"></i></span></button>`; }).join('')}</div>`;
@@ -1128,12 +1142,12 @@ VIEWS.leads = {
     rows.sort((a, b2) => String(a.l.priority || 'Z').localeCompare(String(b2.l.priority || 'Z')) || (a.l.rank ?? 9999) - (b2.l.rank ?? 9999));
     const by = b.created_by ? personName(b.created_by) : '';
     $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div>
-      ${isAdmin() && 'assigned_to' in b ? (() => { const hid = b.assigned_to === meId(); let prev = ''; try { prev = localStorage.getItem('aas.prevOwner.' + b.id) || ''; } catch (e) {}
-        const prevOk = prev && prev !== meId() && S.profiles.has(prev);
-        return `<div class="row small" style="margin-top:8px;gap:8px;padding:6px 10px;border-radius:8px;background:${hid ? 'color-mix(in srgb, var(--t-red) 10%, transparent)' : 'color-mix(in srgb, var(--t-green) 10%, transparent)'}">
-          ${hid ? `<strong>Hidden from team.</strong> Only you can see this list.${prevOk ? ` <button class="btn sm" data-act="batchshow" data-id="${b.id}" data-to="${prev}">Show to ${esc(firstName(personName(prev)))} again</button>` : ''}`
-               : `<strong>Visible to ${b.assigned_to ? esc(personName(b.assigned_to)) : 'everyone'}</strong> <button class="btn sm danger" data-act="batchhide" data-id="${b.id}">Hide from ${b.assigned_to ? esc(firstName(personName(b.assigned_to))) : 'team'}</button>`}
-          <label class="row" style="gap:6px">Change to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${ownerOptions(b.assigned_to || null)}</select></label></div>`; })() : ''}</div>
+      ${isAdmin() ? (() => { const v = visTo(b), hid = !v.length; let prev = []; try { prev = JSON.parse(localStorage.getItem('aas.prevVis.' + b.id) || '[]').filter(x => S.profiles.has(x)); } catch (e) {}
+        return `<div class="row small" style="margin-top:8px;gap:10px;padding:7px 10px;border-radius:8px;background:${hid ? 'color-mix(in srgb, var(--t-red) 10%, transparent)' : 'color-mix(in srgb, var(--t-green) 10%, transparent)'}">
+          <strong>${hid ? 'Hidden from team.' : 'Who can see it:'}</strong>
+          <span class="row" style="gap:12px" data-visrow="${b.id}">${visBoxes('vis-' + b.id, v)}</span>
+          ${hid ? (prev.length ? `<button class="btn sm" data-act="batchshow" data-id="${b.id}">Show again to ${esc(prev.map(x => firstName(personName(x))).join(', '))}</button>` : '<span class="muted">Tick a name to show it.</span>')
+               : `<button class="btn sm danger" data-act="batchhide" data-id="${b.id}">Hide from everyone</button>`}</div>`; })() : ''}</div>
       <span class="row small"><strong>${plural(rows.length, 'lead')}</strong>${u.status !== 'dropped' && batchStats(b.id, idx).dropped ? `<button class="btn sm ghost" data-act="showdropped">Show ${batchStats(b.id, idx).dropped} not relevant</button>` : ''}${isAdmin() ? `<span><button class="btn sm ghost danger" data-act="delbatch-ask" data-id="${b.id}">Delete batch</button></span>` : ''}</span></div>
       ${bst.net && bst.total ? `<div class="note" style="margin:12px 16px 0">${plural(bst.net, 'name')} from this list ${bst.net === 1 ? 'is a bank, consultant or CA firm and is' : 'are banks, consultants or CA firms and are'} in <a href="#network">Banks &amp; network</a>.</div>` : ''}
       ${batchDupes(b.id).length ? `<div class="note warn row" style="margin:12px 16px 0;justify-content:space-between"><span>${plural(batchDupes(b.id).length, 'company is', 'companies are')} listed more than once in this batch.</span><button class="btn sm primary" data-act="mergedupes" data-id="${b.id}">Merge into one lead per company</button></div>` : ''}
@@ -1147,21 +1161,17 @@ VIEWS.leads = {
           <td>${leadStatusHTML(st)}</td>
           <td class="n">${st.k === 'dropped' ? '' : `<button class="btn sm" data-act="leadlog" data-id="${l.id}">Log call</button>`}</td></tr>`; }).join('')}
       </tbody></table>` : (!bst.total && bst.net ? `<div class="empty"><strong>This list had only banks, consultants and CA firms</strong><span>All ${bst.net} are in Banks &amp; network, where you can call them.</span><a class="btn primary" href="#network">Open Banks &amp; network</a></div>` : u.status === 'new' && !q && !u.pri ? '<div class="empty"><strong>All leads in this batch are called</strong><span>Well done. Called leads are in Companies, Pipeline and Follow-ups.</span></div>' : '<div class="empty"><strong>No leads match</strong><span>Change the filters above.</span></div>')}</div></section>`;
-    const setOwner = async (id, who) => {
-      const old = S.batches.get(id)?.assigned_to || '';
-      if (who === meId() && old !== meId()) { try { localStorage.setItem('aas.prevOwner.' + id, old); } catch (e) {} }
-      const { data, error } = await sb.from('lead_batches').update({ assigned_to: who }).eq('id', id).select().single();
-      if (error) return fail(error);
-      S.batches.set(id, data); toast(who === meId() ? 'List hidden. Only you can see it now.' : who ? 'List now visible to ' + personName(who) : 'List now visible to everyone'); updateCounts(); this.body();
-    };
-    $$('#vb [data-act="batchhide"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); setOwner(btn.dataset.id, meId()); }));
-    $$('#vb [data-act="batchshow"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); setOwner(btn.dataset.id, btn.dataset.to); }));
-    $$('#vb select[data-act="batchwho"]').forEach(sel => sel.addEventListener('change', async e => {
-      const id = e.target.dataset.id, who = e.target.value || null; if (true) return setOwner(id, who);
-      const { data, error } = await sb.from('lead_batches').update({ assigned_to: who }).eq('id', id).select().single();
-      if (error) return fail(error);
-      S.batches.set(id, data); toast(who ? 'List given to ' + personName(who) : 'List is now for everyone'); updateCounts(); this.body();
-    }));
+    const apply = async (id, arr, msg) => { try { await saveVis(id, arr); toast(msg); updateCounts(); this.body(); } catch (e) { fail(e); this.body(); } };
+    $$('#vb [data-act="batchhide"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); const id = btn.dataset.id;
+      try { localStorage.setItem('aas.prevVis.' + id, JSON.stringify(visTo(S.batches.get(id)))); } catch (x) {}
+      apply(id, [], 'List hidden. Only admins can see it now.'); }));
+    $$('#vb [data-act="batchshow"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); const id = btn.dataset.id; let prev = [];
+      try { prev = JSON.parse(localStorage.getItem('aas.prevVis.' + id) || '[]').filter(x => S.profiles.has(x)); } catch (x) {}
+      apply(id, prev, 'List visible again to ' + prev.map(x => firstName(personName(x))).join(', ')); }));
+    $$('#vb [data-visrow] input').forEach(cb => cb.addEventListener('change', e => { e.stopPropagation(); const id = cb.closest('[data-visrow]').dataset.visrow;
+      const arr = [...cb.closest('[data-visrow]').querySelectorAll('input:checked')].map(x => x.value);
+      if (!arr.length) { try { localStorage.setItem('aas.prevVis.' + id, JSON.stringify(visTo(S.batches.get(id)))); } catch (x) {} }
+      apply(id, arr, arr.length ? 'Visible to ' + arr.map(x => firstName(personName(x))).join(', ') : 'List hidden. Only admins can see it now.'); }));
   },
 };
 function openLead(id) { S.drawerId = null; S.leadId = id; renderLeadDrawer(); }
@@ -1368,7 +1378,7 @@ function openLeadUpload() {
       <div class="grid2"><label class="f">Batch name<input type="text" id="up-name" placeholder="e.g. Maharashtra project leads"></label>
         <label class="f">Given to Shweta on<input type="date" id="up-date" value="${today()}"></label></div>
       <label class="f"><span>Note <span class="hint">(optional)</span></span><input type="text" id="up-notes" placeholder="e.g. Start with priority A"></label>
-      ${callers().length ? `<label class="f"><span>Give this list to</span><select id="up-who">${ownerOptions('__none')}</select></label>` : ''}
+      ${sharable().length ? `<div class="f" style="display:grid;gap:6px"><span>Who can see this list <span class="hint">Tick one or more. Tick nobody to keep it hidden for now.</span></span><div class="row" id="up-vis" style="gap:14px">${visBoxes('upvis', [])}</div></div>` : ''}
       <label class="f"><span>What is in this list?</span><select id="up-kind">
         <option value="auto">Read the Type column (clients to Leads, others to Banks &amp; network)</option>
         <option value="client">All clients / prospects (Leads)</option>
@@ -1385,7 +1395,8 @@ function openLeadUpload() {
         Banks &amp; network: <strong>${sp.net.length}</strong>${sp.net.length ? ` (${Object.entries(by).map(([k, n]) => `${n} ${esc(CAT[k].label)}`).join(', ')}). They show there straight away as Not called, with their persons, numbers and old remarks.` : ''}</div>`;
     };
     $('#up-kind', m).addEventListener('change', showSplit);
-    try { const w0 = localStorage.getItem('aas.upWho'); if ($('#up-who', m) && w0 !== null && [...$('#up-who', m).options].some(o => o.value === w0)) $('#up-who', m).value = w0; } catch (e) {}
+    try { const w0 = JSON.parse(localStorage.getItem('aas.upVis') || 'null'); const boxes = $$('#up-vis input', m);
+      if (Array.isArray(w0)) boxes.forEach(x => { x.checked = w0.includes(x.value); }); else if (boxes[0]) boxes[0].checked = true; } catch (e) { const b0 = $('#up-vis input', m); if (b0) b0.checked = true; }
     $('#up-file', m).addEventListener('change', async e => {
       const f = e.target.files[0]; if (!f) return; fileName = f.name;
       $('#up-err', m).textContent = ''; $('#up-out', m).textContent = 'Reading the file…'; $('#up-go', m).disabled = true;
@@ -1427,12 +1438,13 @@ function openLeadUpload() {
           if (e1) { if (/category/.test(e1.message || '')) throw new Error('The database is missing one update, so banks and consultants cannot be saved in their section yet. Run supabase/05_banks_network.sql in Supabase, then upload again.'); throw e1; }
           data.forEach(c => { S.companies.set(c.id, c); made.set(norm(c.name), c); });
         }
-        const who = $('#up-who', m) ? $('#up-who', m).value || null : null; try { localStorage.setItem('aas.upWho', who || ''); } catch (e) {}
-        const bRow = { id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null, assigned_to: who };
+        const vis = $$('#up-vis input:checked', m).map(x => x.value); try { localStorage.setItem('aas.upVis', JSON.stringify(vis)); } catch (e) {}
+        const bRow = { id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null, visible_to: vis, assigned_to: vis[0] || meId() };
         let { data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single();
-        if (error && /assigned_to/.test(error.message || '')) { delete bRow.assigned_to; ({ data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single()); if (!error) toast('Saved, but for everyone. Run 06_lead_owner.sql to give lists to one person.'); }
+        if (error && /visible_to/.test(error.message || '')) { delete bRow.visible_to; ({ data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single()); if (!error && vis.length > 1) toast('Saved for ' + personName(vis[0]) + ' only. Run 08_list_sharing.sql to share a list with more people.'); }
+        if (error && /assigned_to/.test(error.message || '')) { delete bRow.assigned_to; ({ data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single()); }
         if (error) throw error;
-        if (who && UI.leads.who && UI.leads.who !== who) UI.leads.who = who;
+        if (UI.leads.who && !vis.includes(UI.leads.who)) UI.leads.who = '';
         S.batches.set(batch.id, batch);
         const rows = parsed.leads.map(({ _type, ...l }) => ({ ...l, id: uuid(), batch_id: bid, company_id: (made.get(norm(l.name)) || idx.get(norm(l.name)))?.id || null }));
         for (let i = 0; i < rows.length; i += 100) {
@@ -1809,7 +1821,7 @@ function openUserForm(id = null) {
       <div class="err" id="uf-err"></div>
       ${p && !self ? `<div class="note warn" id="uf-delbox" style="display:grid;gap:8px"><strong>Delete this login</strong>
         <span class="small">${esc(p.full_name || p.email)} will not be able to sign in again. Their ${plural([...S.acts.values()].filter(a => a.by_id === p.id).length, 'call')} and all history stay in BD Desk with their name. To stop access for a while instead, set Status to Switched off.</span>
-        ${[...S.batches.values()].some(b => b.assigned_to === p.id) ? `<label class="f"><span>Give their ${plural([...S.batches.values()].filter(b => b.assigned_to === p.id).length, 'leads list')} to</span><select id="uf-listsTo">${[...S.profiles.values()].filter(x => x.id !== p.id && x.active).sort((x, y) => (x.role === 'admin') - (y.role === 'admin')).map(x => `<option value="${x.id}">${esc(x.full_name || x.email)}</option>`).join('')}<option value="">Everyone</option></select></label>` : ''}
+        ${[...S.batches.values()].some(b => visTo(b).includes(p.id)) ? `<label class="f"><span>Give their ${plural([...S.batches.values()].filter(b => visTo(b).includes(p.id)).length, 'leads list')} to</span><select id="uf-listsTo">${[...S.profiles.values()].filter(x => x.id !== p.id && x.active).sort((x, y) => (x.role === 'admin') - (y.role === 'admin')).map(x => `<option value="${x.id}">${esc(x.full_name || x.email)}</option>`).join('')}<option value="">Everyone</option></select></label>` : ''}
         <span id="uf-delbtns"><button type="button" class="btn sm danger" id="uf-del">Delete login</button></span></div>` : ''}
     </form>
     <div class="mf"><button class="btn" data-act="closemodal">Cancel</button><button class="btn primary" id="uf-save">${p ? 'Save' : 'Create login'}</button></div>`, m => {

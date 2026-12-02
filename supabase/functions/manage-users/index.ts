@@ -119,6 +119,13 @@ Deno.serve(async (req) => {
       // hand over their leads lists (ignored if the lists table or column is not there)
       const { error: e2 } = await admin.from("lead_batches").update({ assigned_to: to }).eq("assigned_to", id);
       if (e2 && !/assigned_to|lead_batches/.test(e2.message)) return json({ error: e2.message }, 400);
+      // lists shared with several people (visible_to): take this person off, add the new person
+      const { data: shared, error: e4 } = await admin.from("lead_batches").select("id, visible_to").contains("visible_to", [id]);
+      if (!e4) for (const b of shared || []) {
+        const next = (b.visible_to as string[]).filter((x) => x !== id);
+        if (to && !next.includes(to)) next.push(to);
+        await admin.from("lead_batches").update({ visible_to: next }).eq("id", b.id);
+      }
 
       const { error: e3 } = await admin.auth.admin.deleteUser(id);
       if (e3) return json({ error: e3.message }, 400);
