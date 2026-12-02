@@ -1040,6 +1040,7 @@ function batchStats(bid, idx) {
 const callers = () => [...S.profiles.values()].filter(p => p.active !== false && p.role !== 'admin').sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)));
 // who a list can be given to: each caller, the admin alone (hidden from the team), or everyone
 const ownerOptions = cur => callers().map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)}</option>`).join('')
+  + [...S.profiles.values()].filter(p => p.active !== false && p.role === 'admin' && p.id !== meId()).map(p => `<option value="${p.id}" ${cur === p.id ? 'selected' : ''}>${esc(p.full_name || p.email)} (admin, sees all lists)</option>`).join('')
   + `<option value="${meId()}" ${cur === meId() ? 'selected' : ''}>Only me (hidden from team)</option><option value="" ${cur === null ? 'selected' : ''}>Everyone</option>`;
 const canSeeBatch = b => isAdmin() ? (!UI.leads.who || (UI.leads.who === 'none' ? !b.assigned_to : b.assigned_to === UI.leads.who)) : (!b.assigned_to || b.assigned_to === meId());
 const sortedBatchesAll = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
