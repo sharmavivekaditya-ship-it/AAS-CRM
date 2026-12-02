@@ -1056,7 +1056,8 @@ async function saveVis(id, arr) {
   if (error) throw error;
   S.batches.set(id, data); return data;
 }
-const visBoxes = (name, cur) => sharable().map(p => `<label class="row" style="gap:5px;flex-wrap:nowrap"><input type="checkbox" name="${name}" value="${p.id}" ${cur.includes(p.id) ? 'checked' : ''}>${esc(p.full_name || p.email)}</label>`).join('');
+const visBoxes = (name, cur) => sharable().map(p => `<label class="row" style="gap:5px;flex-wrap:nowrap"><input type="checkbox" name="${name}" value="${p.id}" ${cur.includes(p.id) ? 'checked' : ''}>${esc(p.full_name || p.email)}</label>`).join('')
+  + [...S.profiles.values()].filter(p => p.active !== false && p.role === 'admin' && p.id !== meId()).map(p => `<label class="row muted" style="gap:5px;flex-wrap:nowrap" title="Admins see every list. To choose for ${esc(firstName(p.full_name))}, make her or him a User in Team logins."><input type="checkbox" checked disabled>${esc(p.full_name || p.email)} (admin, always sees)</label>`).join('');
 const sortedBatchesAll = () => [...S.batches.values()].sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const sortedBatches = () => [...S.batches.values()].filter(canSeeBatch).sort((a, b) => String(b.provided_on).localeCompare(String(a.provided_on)) || String(b.created_at).localeCompare(String(a.created_at)));
 const ago = d => { const n = diffDays(d, today()); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`; };
@@ -1168,8 +1169,8 @@ VIEWS.leads = {
     $$('#vb [data-act="batchshow"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); const id = btn.dataset.id; let prev = [];
       try { prev = JSON.parse(localStorage.getItem('aas.prevVis.' + id) || '[]').filter(x => S.profiles.has(x)); } catch (x) {}
       apply(id, prev, 'List visible again to ' + prev.map(x => firstName(personName(x))).join(', ')); }));
-    $$('#vb [data-visrow] input').forEach(cb => cb.addEventListener('change', e => { e.stopPropagation(); const id = cb.closest('[data-visrow]').dataset.visrow;
-      const arr = [...cb.closest('[data-visrow]').querySelectorAll('input:checked')].map(x => x.value);
+    $$('#vb [data-visrow] input:not(:disabled)').forEach(cb => cb.addEventListener('change', e => { e.stopPropagation(); const id = cb.closest('[data-visrow]').dataset.visrow;
+      const arr = [...cb.closest('[data-visrow]').querySelectorAll('input:checked:not(:disabled)')].map(x => x.value);
       if (!arr.length) { try { localStorage.setItem('aas.prevVis.' + id, JSON.stringify(visTo(S.batches.get(id)))); } catch (x) {} }
       apply(id, arr, arr.length ? 'Visible to ' + arr.map(x => firstName(personName(x))).join(', ') : 'List hidden. Only admins can see it now.'); }));
   },
@@ -1395,8 +1396,8 @@ function openLeadUpload() {
         Banks &amp; network: <strong>${sp.net.length}</strong>${sp.net.length ? ` (${Object.entries(by).map(([k, n]) => `${n} ${esc(CAT[k].label)}`).join(', ')}). They show there straight away as Not called, with their persons, numbers and old remarks.` : ''}</div>`;
     };
     $('#up-kind', m).addEventListener('change', showSplit);
-    try { const w0 = JSON.parse(localStorage.getItem('aas.upVis') || 'null'); const boxes = $$('#up-vis input', m);
-      if (Array.isArray(w0)) boxes.forEach(x => { x.checked = w0.includes(x.value); }); else if (boxes[0]) boxes[0].checked = true; } catch (e) { const b0 = $('#up-vis input', m); if (b0) b0.checked = true; }
+    try { const w0 = JSON.parse(localStorage.getItem('aas.upVis') || 'null'); const boxes = $$('#up-vis input:not(:disabled)', m);
+      if (Array.isArray(w0)) boxes.forEach(x => { x.checked = w0.includes(x.value); }); else if (boxes[0]) boxes[0].checked = true; } catch (e) { const b0 = $('#up-vis input:not(:disabled)', m); if (b0) b0.checked = true; }
     $('#up-file', m).addEventListener('change', async e => {
       const f = e.target.files[0]; if (!f) return; fileName = f.name;
       $('#up-err', m).textContent = ''; $('#up-out', m).textContent = 'Reading the file…'; $('#up-go', m).disabled = true;
@@ -1438,7 +1439,7 @@ function openLeadUpload() {
           if (e1) { if (/category/.test(e1.message || '')) throw new Error('The database is missing one update, so banks and consultants cannot be saved in their section yet. Run supabase/05_banks_network.sql in Supabase, then upload again.'); throw e1; }
           data.forEach(c => { S.companies.set(c.id, c); made.set(norm(c.name), c); });
         }
-        const vis = $$('#up-vis input:checked', m).map(x => x.value); try { localStorage.setItem('aas.upVis', JSON.stringify(vis)); } catch (e) {}
+        const vis = $$('#up-vis input:checked:not(:disabled)', m).map(x => x.value); try { localStorage.setItem('aas.upVis', JSON.stringify(vis)); } catch (e) {}
         const bRow = { id: bid, name, provided_on: date, source_file: fileName, notes: $('#up-notes', m).value.trim() || null, visible_to: vis, assigned_to: vis[0] || meId() };
         let { data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single();
         if (error && /visible_to/.test(error.message || '')) { delete bRow.visible_to; ({ data: batch, error } = await sb.from('lead_batches').insert(bRow).select().single()); if (!error && vis.length > 1) toast('Saved for ' + personName(vis[0]) + ' only. Run 08_list_sharing.sql to share a list with more people.'); }
