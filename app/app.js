@@ -1127,7 +1127,12 @@ VIEWS.leads = {
     rows.sort((a, b2) => String(a.l.priority || 'Z').localeCompare(String(b2.l.priority || 'Z')) || (a.l.rank ?? 9999) - (b2.l.rank ?? 9999));
     const by = b.created_by ? personName(b.created_by) : '';
     $('#vb').innerHTML = `<section class="panel"><div class="ph"><div><h2>${esc(b.name)}</h2><div class="small muted" style="margin-top:2px">Given on ${esc(fDay(b.provided_on))}${by ? ' by ' + esc(by) : ''}${b.source_file ? ' · ' + esc(b.source_file) : ''}${b.notes ? ' · ' + esc(b.notes) : ''}</div>
-      ${isAdmin() && 'assigned_to' in b ? `<label class="row small" style="margin-top:6px;gap:6px">Given to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${ownerOptions(b.assigned_to || null)}</select></label>` : ''}</div>
+      ${isAdmin() && 'assigned_to' in b ? (() => { const hid = b.assigned_to === meId(); let prev = ''; try { prev = localStorage.getItem('aas.prevOwner.' + b.id) || ''; } catch (e) {}
+        const prevOk = prev && prev !== meId() && S.profiles.has(prev);
+        return `<div class="row small" style="margin-top:8px;gap:8px;padding:6px 10px;border-radius:8px;background:${hid ? 'color-mix(in srgb, var(--t-red) 10%, transparent)' : 'color-mix(in srgb, var(--t-green) 10%, transparent)'}">
+          ${hid ? `<strong>Hidden from team.</strong> Only you can see this list.${prevOk ? ` <button class="btn sm" data-act="batchshow" data-id="${b.id}" data-to="${prev}">Show to ${esc(firstName(personName(prev)))} again</button>` : ''}`
+               : `<strong>Visible to ${b.assigned_to ? esc(personName(b.assigned_to)) : 'everyone'}</strong> <button class="btn sm danger" data-act="batchhide" data-id="${b.id}">Hide from ${b.assigned_to ? esc(firstName(personName(b.assigned_to))) : 'team'}</button>`}
+          <label class="row" style="gap:6px">Change to <select data-act="batchwho" data-id="${b.id}" style="width:auto;padding:2px 6px">${ownerOptions(b.assigned_to || null)}</select></label></div>`; })() : ''}</div>
       <span class="row small"><strong>${plural(rows.length, 'lead')}</strong>${u.status !== 'dropped' && batchStats(b.id, idx).dropped ? `<button class="btn sm ghost" data-act="showdropped">Show ${batchStats(b.id, idx).dropped} not relevant</button>` : ''}${isAdmin() ? `<span><button class="btn sm ghost danger" data-act="delbatch-ask" data-id="${b.id}">Delete batch</button></span>` : ''}</span></div>
       ${bst.net && bst.total ? `<div class="note" style="margin:12px 16px 0">${plural(bst.net, 'name')} from this list ${bst.net === 1 ? 'is a bank, consultant or CA firm and is' : 'are banks, consultants or CA firms and are'} in <a href="#network">Banks &amp; network</a>.</div>` : ''}
       ${batchDupes(b.id).length ? `<div class="note warn row" style="margin:12px 16px 0;justify-content:space-between"><span>${plural(batchDupes(b.id).length, 'company is', 'companies are')} listed more than once in this batch.</span><button class="btn sm primary" data-act="mergedupes" data-id="${b.id}">Merge into one lead per company</button></div>` : ''}
@@ -1141,8 +1146,17 @@ VIEWS.leads = {
           <td>${leadStatusHTML(st)}</td>
           <td class="n">${st.k === 'dropped' ? '' : `<button class="btn sm" data-act="leadlog" data-id="${l.id}">Log call</button>`}</td></tr>`; }).join('')}
       </tbody></table>` : (!bst.total && bst.net ? `<div class="empty"><strong>This list had only banks, consultants and CA firms</strong><span>All ${bst.net} are in Banks &amp; network, where you can call them.</span><a class="btn primary" href="#network">Open Banks &amp; network</a></div>` : u.status === 'new' && !q && !u.pri ? '<div class="empty"><strong>All leads in this batch are called</strong><span>Well done. Called leads are in Companies, Pipeline and Follow-ups.</span></div>' : '<div class="empty"><strong>No leads match</strong><span>Change the filters above.</span></div>')}</div></section>`;
+    const setOwner = async (id, who) => {
+      const old = S.batches.get(id)?.assigned_to || '';
+      if (who === meId() && old !== meId()) { try { localStorage.setItem('aas.prevOwner.' + id, old); } catch (e) {} }
+      const { data, error } = await sb.from('lead_batches').update({ assigned_to: who }).eq('id', id).select().single();
+      if (error) return fail(error);
+      S.batches.set(id, data); toast(who === meId() ? 'List hidden. Only you can see it now.' : who ? 'List now visible to ' + personName(who) : 'List now visible to everyone'); updateCounts(); this.body();
+    };
+    $$('#vb [data-act="batchhide"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); setOwner(btn.dataset.id, meId()); }));
+    $$('#vb [data-act="batchshow"]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); setOwner(btn.dataset.id, btn.dataset.to); }));
     $$('#vb select[data-act="batchwho"]').forEach(sel => sel.addEventListener('change', async e => {
-      const id = e.target.dataset.id, who = e.target.value || null;
+      const id = e.target.dataset.id, who = e.target.value || null; if (true) return setOwner(id, who);
       const { data, error } = await sb.from('lead_batches').update({ assigned_to: who }).eq('id', id).select().single();
       if (error) return fail(error);
       S.batches.set(id, data); toast(who ? 'List given to ' + personName(who) : 'List is now for everyone'); updateCounts(); this.body();
